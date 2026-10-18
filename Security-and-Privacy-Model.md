@@ -1,0 +1,137 @@
+Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+
+# Security and privacy model
+
+This page covers what stays on the machine, what can leave, and what has to happen first. It is for contributors who touch anything that makes a network call, writes a secret, or renders output that could be shared.
+
+The short version:
+
+- Everything runs locally by default. Models run through Ollama on your machine, and embeddings run on Ollama or in-process.
+- Data leaves through a short list of paths. Most are off until you turn them on, and the two that send your own data to a hosted model each require an explicit step.
+- Kestrel never submits an application, sends an email or message, fills in a form, or acts on a third-party site for you. It drafts, recommends and hands over.
+- API keys live only in a `.env` file in the data folder.
+
+## Hard rules behind the model
+
+Two rules in `CLAUDE.md` set the boundary. Rule 1: the system never acts externally on the operator's behalf, and code that transmits something to a third party for the user is out of scope. Rule 7: public data only, politely, with `robots.txt` respected, a descriptive User-Agent, rate limits, no scraping behind a login, and contact records limited to publicly listed business details.
+
+## What can leave the machine
+
+This is the complete list. Kestrel has no telemetry, analytics or crash-reporting code, and the web UI loads no remote scripts, styles or fonts (the only absolute URLs in the templates are links the user clicks).
+
+| Path | When | What goes out |
+|---|---|---|
+| Source fetches | Only for sources you enable. Shipped sources start disabled. | Requests to public job board and filing endpoints, with the `ingest.user_agent` string. No operator data in the request. |
+| Liveness checks | For shortlisted and applied roles, on a cadence of days. | A request for each role's own public URL. |
+| Company research | When you run research on an organization. | Requests to conventional company pages, SEC EDGAR for public companies, and an optional SearXNG instance if you configure `research.searx_url`. |
+| Update check | On by default, every 24 hours (`updates` in settings). | One GET of `https://kestrelapp.co/latest.json` with a fixed `Kestrel-Updater` User-Agent, plus an `If-None-Match` header once it holds an ETag. It downloads and installs nothing. |
+| Model downloads | When you set up local models. | Kestrel asks your local Ollama to pull or build a model (`/api/pull`, `/api/create` in `kestrel/services/model_tasks.py`). The download itself is Ollama's. |
+| Hosted mode | Only after you accept a disclosure and turn it on. | Parts of your data to the provider you chose, with your own key. Detailed below. |
+| Tier 3 escalation | One opportunity at a time, after a preview and a confirmation. | The exact previewed payload. Detailed below. |
+| Optional notifications | Only if you set an ntfy topic or a webhook URL. | The notification title and body. Confidential mode redacts the employer first. |
+
+Local model traffic goes to Ollama on `127.0.0.1:11434`. Beyond your IP address, the User-Agent is the only thing about you that a source sees.
+
+### The User-Agent
+
+Every source and research request carries `ingest.user_agent`. The shipped default holds a placeholder contact at `example.com`. SEC EDGAR blocks requests without a real contact, so the EDGAR sources refuse to run with the placeholder, and `kestrel doctor` warns until you set one (`_check_ingest_contact` in `kestrel/doctor.py`). That address is sent to the sites you scrape.
+
+### Hosted mode
+
+Hosted mode lets any tier run on a hosted model through your own API key. Off by default. It is only used when `llm.hosted_mode.enabled` is true and the disclosure has been acknowledged (`HostedMode.active` in `kestrel/config.py`).
+
+- **The disclosure is specific.** `HOSTED_TIER_SENDS` states what each tier sends. Tier 1: title, organization, location and the first 1,200 tokens of the description. Tier 2: the description slice, gathered organization context, your confirmed labels as examples and your full profile. Resume text goes only when you click Assess on the documents page.
+- **A changed disclosure voids the acknowledgement.** The accepted terms are stored with it. If a later version changes what is sent, `acknowledgement_current` is false and the client refuses every hosted send until you accept the new text.
+- **The client enforces it, not the UI.** `LLMClient.complete` in `kestrel/llm/client.py` raises `ExternalBackendError` for a backend marked `external` unless Hosted mode is active or the call is a confirmed Tier 3 escalation. The worker, MCP and any other path cannot reach a hosted model by accident.
+- **It is re-checked during a run.** Before a task that would reach an external backend, the worker re-reads Hosted mode. If you turned it off after the run began, the task falls back to the local model or is refused (`_task_settings` in `kestrel/pipeline/worker.py`).
+- **Embeddings are never hosted.** `LLMClient.embed` refuses an external backend unconditionally.
+
+### Tier 3 escalation
+
+Tier 3 is the one path that sends a single opportunity to a stronger hosted model, and it is never automatic. The worker never runs it, and there is no Tier 3 task kind in the queue (`kestrel/pipeline/tier3.py`).
+
+1. You ask to escalate one opportunity.
+2. Kestrel shows a preview: the exact messages, the destination (provider, base URL, model) and an estimated token cost.
+3. Confirmation carries a hash of that exact payload. If the payload changed since the preview, nothing is sent.
+4. One confirmation authorizes one send. The `frontier_transmission` row is committed before the payload leaves, and a unique index on `(opportunity_id, payload_sha256)` makes a double click or replayed token fail instead of sending twice.
+5. Each transmission is recorded: payload, destination, whether employer redaction applied, token counts, cost, and an `egressed` flag for whether the payload reached the provider.
+
+The hosted escalation uses a separate tier named `frontier`. The `tier3` entry in `settings.yml` is a local deep model for other features, and keeping them apart means nothing local can be routed off the machine by mistake.
+
+## Confidential mode
+
+Confidential mode is for a search your current employer must not see. When it is on, your current employer's name is replaced everywhere Kestrel produces output. The matcher is in `kestrel/privacy.py` and is deliberately simple: exact, operator-controlled, no heuristics.
+
+**What is hidden.** You mark a role in a document as current. That role carries an editable list of names to hide: the label as written, with corporate suffixes stripped, and the all-caps form of each. A name matches exactly as typed, case-sensitive, on whole-word boundaries. Nothing else is inferred. The editor warns when a name is also an everyday word. Other employers in your documents are protected, so "Joined Acme Labs" survives when "Acme" is the current one.
+
+**Where it applies.** List views, the JSON API, MCP, rendered documents and previews show your "Show it as" text instead (`kestrel/web/redact.py`). Notifications, including ntfy and webhook deliveries, are redacted before they leave (`kestrel/services/delivery.py`). The diagnostics bundle redacts logs and settings.
+
+**Online sends use random codes.** For a hosted or Tier 3 send, each hidden text becomes a fresh eight-character code, different on every call, and the reply is restored by swapping exactly those codes back. A reply that still carries a code, or five characters of one, is a failed attempt: one repair, then quarantine.
+
+**It fails closed.** If confidential mode is on and there is no redaction map, a hosted send is refused rather than sent unredacted (`HOSTED_REFUSAL` in `kestrel/pipeline/_shared.py`), and Tier 3 refuses the same way. The setting `llm.hosted_mode.redact_confidential` defaults to true; the code comment says turning it off must be deliberate and it is not exposed in the UI.
+
+**PDF hygiene.** Rendered PDFs set an empty header and footer template, and the metadata fields (`/Producer`, `/Creator`, `/Author`, `/Title`) are blanked after rendering, so no generator string or organization name sits in the file (`kestrel/docs/render.py`).
+
+**Limits.** The map hides names you list. A subsidiary, product name or person stays visible unless you add it, and free text can still describe the employer without naming it. Confidential mode reduces exposure; it is not anonymization.
+
+## Secrets
+
+The data-home `.env` is the only place an API key may live. Keys never go in code, YAML, logs or committed files.
+
+- **Where.** `<data home>/.env`. On POSIX the file is created with mode `0600`; Windows ignores that mode.
+- **What counts as a secret.** A name ending in `_KEY`, `_TOKEN`, `_SECRET` or `_PASSWORD`, except names starting with `KESTREL_` or `OLLAMA_`, which are configuration (`is_secret_name` in `kestrel/config.py`).
+- **A private store, not the environment.** `load_dotenv_into_environ` loads secrets into a private in-process store and never into `os.environ`, so programs Kestrel launches do not inherit them. Non-secret names go to the environment without overriding a real variable.
+- **Settings name the variable.** A backend's `api_key_env` holds the variable name, not the key.
+- **System keys are ignored by default.** A same-named variable in the system environment (an `OPENAI_API_KEY` another tool uses) is not used unless `KESTREL_USE_SYSTEM_KEYS=1`. Even then, a key saved in Kestrel wins.
+- **Backups.** The backup zip never includes `.env`.
+
+The backup zip is a snapshot of the whole database, so it also holds your documents, contacts and stored settings. Treat backup files as sensitive.
+
+## The diagnostics bundle
+
+A tester can download a diagnostics zip from the About page, or save it to the Downloads folder. Kestrel never transmits it. The person decides whether to send it anywhere. `kestrel/services/diagnostics.py` builds it, and the rule is stricter than the backup's: nothing in it should be something the person minds forwarding.
+
+| Included | Excluded |
+|---|---|
+| Version, platform, hardware, schema revision, run mode, row counts, the data folder path | `.env` and every key, secret or token value, under any name |
+| The saved doctor report | `profile.yml` |
+| Effective settings with secret values replaced by `<redacted>` | Document text, including your resume variants |
+| The last 2,000 lines of each log | Opportunity titles, descriptions, URLs and organization names |
+| The last 20 quarantine rows, each raw response cut to 500 characters | Contacts, outreach drafts and interactions |
+| Installed package versions | The database file |
+
+Every text member goes through one scrubber, `make_scrubber`. It masks every secret value Kestrel holds (longest first, including JSON-escaped forms), anything shaped like a bearer token or API key, and, in confidential mode, the current employer.
+
+`settings.redacted.yml` replaces any string under a key whose name contains `key`, `secret`, `token` or `password`, and keeps `api_key_env` because it names a variable. Two limits: a quarantined model response can quote a posting, so `quarantine.json` is truncated and the page tells the tester they can delete it from the zip; and the data folder path can contain an operating system user name.
+
+## The local API
+
+The web app and REST API listen on loopback (`127.0.0.1`) by default. The desktop shell and `kestrel serve` bind the first free port from 8765 and record the port and pid in `runtime.json`, so a second launch can find the running instance. Because the port is predictable, three separate controls sit on the request path. They guard different things, and none replaces another (`kestrel/web/app.py`, `kestrel/web/auth.py`).
+
+| Control | Protects against | How |
+|---|---|---|
+| Host allowlist | A hostname that resolves to loopback reaching the app | Starlette's `TrustedHostMiddleware` accepts `127.0.0.1`, `localhost` and `[::1]` by default. |
+| Cross-origin guard | A web page you have open driving the app | Unsafe methods carrying an `Origin` that is not the app's own get `403`. A short list of state-changing GETs also checks `Sec-Fetch-Site`. A request with neither header (curl, MCP, tests) is not browser-driven and passes. |
+| Shared secret | Unauthenticated non-loopback requests | Required of every non-loopback request, compared in constant time. With no secret generated, such a request gets `401`. Loopback, `/health` and `/auth` are exempt. |
+
+The cross-origin guard matters because the app can start real outbound scrapes, and a stray page triggering them would break hard rule 7. The shared secret is a single credential, not a login, and it is not sufficient to expose Kestrel to an untrusted network. Settings can rotate it, which revokes the old one at once. uvicorn runs with `access_log=False` so the secret stays out of logs, and with `proxy_headers=False` so a forwarded-for header cannot change how a peer address is classified (`kestrel/web/serve.py`).
+
+The optional MCP server is off by default (`mcp.enabled: false`, port 9110). See [MCP server](MCP-Server).
+
+### What loopback does not protect
+
+There is no authentication on loopback. Any process on the same machine can call the API. Kestrel assumes the machine is yours. The controls above target web pages and network peers, not local malware.
+
+## Rules for contributors
+
+- Route new outbound requests through `HttpClient` (`kestrel/ingest/http.py`) for the User-Agent, `robots.txt` and rate limits, and update the table above.
+- Anything that sends operator data to a third party needs a per-use confirmation showing the exact payload, and an audit row.
+- A new hosted-capable path must use `plan_hosted_send` and `encode_send` (`kestrel/pipeline/_shared.py`), so confidential mode redacts or refuses it.
+- Never log a key, an `/auth` query string or posting text. Keys are written with `write_secret` in `kestrel/llm/providers.py`.
+- Never put an organization name in file metadata, a header, a footer or a generator string.
+
+## Related
+
+- [Task queue and concurrency](Task-Queue-and-Concurrency) for why no Tier 3 task exists.
+- [Database schema](Database-Schema) for `frontier_transmission` and the `setting` table.
+- [Packaging and releases](Packaging-and-Releases) for the update feed.

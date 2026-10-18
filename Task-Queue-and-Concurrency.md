@@ -1,0 +1,188 @@
+Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+
+# Task queue and concurrency
+
+Kestrel does its background work through one table, `task`. Scraping a source, embedding a posting, and scoring at Tier 1 and Tier 2 are all rows in it. This page explains how a row is claimed, retried and recovered, how the worker orders its work, and why everything shares one event loop. For the table definition, see [Database schema](Database-Schema). For the larger picture, see [Architecture overview](Architecture-Overview).
+
+The design follows hard rule 5 in `CLAUDE.md`: every unit of work is a task row, so killing the process at any moment and restarting continues cleanly. Nothing that matters lives only in memory.
+
+## The task table
+
+`Task` in `kestrel/db/models.py` has these columns:
+
+| Column | Meaning |
+|---|---|
+| `type` | What to do: `scrape`, `embed`, `t1`, `t2`, `rescore`, `build_stories`, `ollama_pull`, `ollama_create`. |
+| `payload` | JSON, usually `{"opportunity_id": N}` or `{"source_id": N}`, plus flags such as `requested` or `model_override`. |
+| `status` | `pending`, `leased`, `done`, `dead` or `cancelled`. |
+| `priority` | Higher runs first. Scoring tasks use `int(pre_score * 100)`, so the best Tier 0 survivors reach the models first. |
+| `attempts`, `max_attempts` | How many times it has been leased, and the ceiling (default 3). |
+| `lease_until`, `worker_id` | Who holds it and until when. |
+| `last_error` | The most recent failure text, cut to 4,000 characters. |
+
+`TASK_STATUS` in `kestrel/db/enums.py` also lists `failed`, but no queue code writes it. A failed task ends as `dead`, and `kestrel/services/model_tasks.py` checks for both values when it reports on downloads.
+
+Not every type is scoring. `t3` does not appear in the list above because the hosted Tier 3 escalation is not a worker stage: the operator starts it for one opportunity (`kestrel/pipeline/tier3.py`). The partial unique index does name `t3` as a type it protects, but nothing in the worker leases one.
+
+## The queue API
+
+`TaskQueue` in `kestrel/queue/queue.py` is a thin layer of guarded `UPDATE` statements. It has no in-memory state.
+
+### Enqueue
+
+`TaskQueue.enqueue(type, payload, priority=..., max_attempts=...)` inserts a row. Scoring work goes through a different function, `enqueue_once` in `kestrel/pipeline/tasks.py`, which adds a task only if no live one (`pending` or `leased`) already exists for that type and opportunity. It adds the row to the caller's session, so the stage change and the next task commit together. A crash cannot leave a role advanced with no task behind it, or a task with no advance.
+
+Two processes can run the pipeline at once (the desktop app and `kestrel worker` from a terminal). Both could pass the "does a live task exist?" check. Migration `0014` adds a partial unique index so the database decides:
+
+```sql
+CREATE UNIQUE INDEX ux_task_live_scoring ON task (type, json_extract(payload, '$.opportunity_id'))
+WHERE status IN ('pending', 'leased') AND type IN ('t1', 't2', 't3', 'rescore')
+  AND json_extract(payload, '$.opportunity_id') IS NOT NULL;
+```
+
+`enqueue_once` inserts with `INSERT OR IGNORE`. If the insert changes zero rows, another process won the race and the function returns `False`, meaning "already queued".
+
+### Lease
+
+`lease()` claims one task with a single guarded update and checks `rowcount == 1`. It picks the highest `priority`, then the lowest `id`, among tasks that are `claimable`:
+
+- `status = 'pending'`, or
+- `status = 'leased'` with `lease_until` in the past and `attempts < max_attempts`.
+
+The update repeats the same condition, so if two workers pick the same candidate, only one update matches and the loser moves on to the next candidate (up to eight tries). `attempts` goes up at lease time, not at failure time. A worker that crashes without ever calling `fail()` still uses an attempt, so a task that kills its worker cannot loop forever. An expired lease on a task with no attempts left is not re-run. `reclaim_expired()` moves it to `dead`.
+
+`claimable()` is shared with the run log and the Cancel scan logic, so "is there work" and "what would a lease take" cannot disagree.
+
+### Heartbeat, complete, fail
+
+- `heartbeat(task_id, worker_id)` extends `lease_until` only if that worker still holds the task.
+- `complete(task_id, worker_id)` marks it `done` only for the owning worker. A stale worker whose lease expired cannot overwrite a task that was re-leased to someone else.
+- `fail(task_id, error, retry=True)` records `last_error`. If `retry` is true and `attempts < max_attempts`, the task goes back to `pending` with its lease cleared. Otherwise it becomes `dead`.
+
+The worker passes `retry=False` for scrapes. A scrape that failed already recorded a `scrape_run`, and retrying through the queue would hit a public site that just answered with an error.
+
+### Lock retries
+
+Several scoring lanes commit lease, result and completion back to back. On a slow disk, a waiting writer can lose the lock race for longer than the five second `busy_timeout`, and SQLite answers "database is locked". Every queue call goes through `_with_lock_retry`: it retries the whole operation up to six times with jittered exponential backoff (a 0.05 second base, doubled each attempt) and re-raises anything that is not a lock error. Because each queue write is one short transaction, retrying it whole is safe. `lease()` claims in one call and reads the row in a second, so a lock on the read can never cause a second claim.
+
+## Retries and recovery
+
+| Situation | What happens |
+|---|---|
+| Handler returns an error outcome or raises | `fail(..., retry=True)`: back to `pending` until `max_attempts`, then `dead`. The worker keeps draining. |
+| Process killed mid-task | The lease expires. At the next worker start, `reclaim_expired()` returns the row to `pending`, or to `dead` if its attempts are used up. |
+| Graceful quit | The worker is told to stop and given 30 seconds to finish in-flight tasks. `release_all_leased()` then returns anything still leased to `pending`, so a restart resumes at once. |
+| Orphaned role | A role at `t0_pass` or `t1_pass` with no live task, no newer evaluation and no quarantine gets its task re-enqueued once (`kestrel/pipeline/orphans.py`). A second orphaning is shown as "stuck" with a Score again button instead of looping. |
+| Open run left by a killed process | `close_orphaned_runs` closes the stale `run` row at startup. |
+
+Handlers are idempotent on `opportunity.stage`. If the process dies after a handler commits its stage change but before the task is marked `done`, the re-leased task sees the advanced stage and finishes without a second model call.
+
+Model downloads and builds (`ollama_pull`, `ollama_create`) are long. For those types, a clean release or stale-lease reclaim gives the used attempt back (`RESTART_REFUND_TYPES`), so quitting the app mid-download does not exhaust the retries.
+
+### Leases during long calls
+
+A Tier 2 call can outlive any fixed lease. The per-request timeout is 600 seconds, and the guarded call may make an attempt, a repair, and a re-ask in one task. If the lease expired mid-call, the next cycle would re-lease the row while the first handler was still scoring, and two handlers would write duplicate evaluations and race on `opp.stage`. A role one handler set to `t1_reject` could lose to another handler's `t1_pass`. Wrongly rejecting a role is the failure hard rule 4 exists to prevent.
+
+`kestrel/pipeline/worker.py` defends in two ways:
+
+- The lease is 900 seconds (`_TASK_LEASE_S`), longer than one request.
+- A heartbeat task (`_renew_lease`) renews it every 120 seconds while the handler runs. A "database is locked" answer backs off and retries sooner. If the heartbeat finds the lease already lost, it stops renewing and logs `pipeline_lease_lost`.
+
+Scrapes use a 1,800 second lease with no heartbeat. The default for a bare `lease()` call is 300 seconds.
+
+## A single event loop
+
+The worker, the scheduler, the update check, the delivery loop and every database session run on uvicorn's one event loop. They are started from the FastAPI lifespan in `build_app()` (`kestrel/web/app.py`). A second loop gives cross-loop aiosqlite errors that look like database corruption.
+
+In the desktop app the threads are:
+
+- the main thread, blocked in the pywebview window,
+- a tray thread,
+- a `uvicorn` thread, which owns the loop.
+
+Because `uvicorn.Server.run()` is not on the main thread, the server disables its signal handlers (`install_signal_handlers` is replaced with a no-op in `kestrel/web/serve.py`).
+
+Sharing one loop has a cost: any synchronous work on it freezes the UI. The code guards against that in a few ways:
+
+- Blocking work goes through `asyncio.to_thread` (migrations after a restore, backup snapshots, JobSpy, the embedding model).
+- `_stall_monitor` sleeps for 0.5 seconds and logs `event_loop_stall` if it wakes more than 0.25 seconds late, so "the app froze" can be matched to a cause in the log.
+- A middleware logs `slow_request` for any request over 400 ms.
+- The scrape drain checks for claimable work before building its HTTP client, because creating the TLS context parses the CA bundle synchronously, and the loop runs that check every few seconds.
+
+Each background task gets a done callback (`_log_task_failure`) so a task that dies is logged immediately instead of being reported at garbage collection.
+
+## The worker cycle
+
+`_worker_loop` in `kestrel/web/app.py` repeats a cycle. The one in `Worker.run` (`kestrel/pipeline/worker.py`) is the same sequence without scraping, and `kestrel worker` runs only the embed, Tier 1 and Tier 2 drains.
+
+1. Re-read settings from the `setting` table layer, so a change in the UI applies with no restart.
+2. Drain `scrape` tasks, one source at a time. Each source rate-limits its own host, and running sources in parallel would only multiply that.
+3. Run the Tier 0 sweep. It moves `new` roles to `t0_pass` or `t0_reject` and enqueues a `t1` task per survivor.
+4. Drain `embed`, then `t1`, then `t2`.
+5. Build any stories the operator queued, check reranker drift (at most every 15 minutes unless Tier 1 ran), and run a liveness check at most hourly.
+6. If nothing was done, wait five seconds, then go again.
+
+### Tier draining
+
+The worker finishes one tier completely before starting the next. With 16 GB of VRAM, alternating Tier 1 and Tier 2 models forces an unload and reload on every task. Embeddings come first because the Tier 1 reranker gate and the Tier 2 few-shot selection both read the stored vector, and they quietly degrade without one.
+
+Within a tier, `drain_tier` runs `concurrency` leases in parallel (`asyncio.gather` over that many coroutines). Tier 2 adds one more rule. Its claimable tasks are grouped by the model they will run on, which is the configured Tier 2 model or a per-task `model_override` from Score again. The configured model's group drains first, then the largest group, each to empty, so a mixed queue never alternates models.
+
+`CLAUDE.md` says tiers drain one at a time "unless the models are identical." The code has no such exception: it drains embed, `t1` and `t2` in that order whatever models they use.
+
+### Pause, hold and stop
+
+- The tray's Pause sets a process-wide flag. `is_paused()` is also true while a maintenance operation holds the worker (`worker_held()`), and a tray Resume cannot release that hold. Restore and reset take the hold so the worker never writes into data being replaced.
+- Every drain checks `_halted()` between tasks. A pause lets the leased task finish and claims nothing more.
+- A switched-off track is a hold on tasks, not a deletion. Tasks for that track's sources and roles stay `pending` and are not claimable (`held_by_track` in `kestrel/queue/queue.py`), so switching the track back on resumes them. Tasks the operator explicitly requested (Score again, a retry) are never held.
+- A crashed lane does not take the run down. `_gather_workers` awaits every sibling, counts the crash in the tier's error count, and lets the next tier run. The run is then reported as having errors instead of clean.
+
+## Ollama parallelism settings
+
+Tier concurrency is set in `settings.yml` (`kestrel/resources/config/settings.yml`) and in Settings:
+
+```yaml
+concurrency:
+  tier1: 4
+  tier2: 2
+```
+
+The `Concurrency` model in `kestrel/config.py` adds `embed: 4`. Embedding is a small model that does not compete with the tier models for VRAM, and the in-process embedding engine serializes its own runs.
+
+Ollama must be able to serve that many requests at once. The relevant variables belong to the Ollama server, not to Kestrel, and Kestrel does not set them. `kestrel doctor` checks them (`_check_ollama_env` in `kestrel/doctor.py`):
+
+- **`OLLAMA_NUM_PARALLEL`** should be at least the largest of the three concurrency values (4 with the defaults). If it is lower or unset, doctor warns that requests will serialize no matter how many Kestrel sends.
+- **`OLLAMA_KEEP_ALIVE`** should be set so weights stay loaded between tiers. Doctor warns when it is unset and suggests `2h`.
+
+```powershell
+# Windows, then restart Ollama
+setx OLLAMA_NUM_PARALLEL 4
+setx OLLAMA_KEEP_ALIVE 2h
+```
+
+```bash
+# Linux or macOS, in the environment Ollama starts from
+export OLLAMA_NUM_PARALLEL=4
+export OLLAMA_KEEP_ALIVE=2h
+```
+
+If every tier is hosted, doctor skips both checks. If you raise a `concurrency` value in Kestrel, raise `OLLAMA_NUM_PARALLEL` to match.
+
+## Reading queue state
+
+For a quick look at a database in a dev checkout:
+
+```sql
+SELECT type, status, COUNT(*) FROM task GROUP BY type, status;
+SELECT id, type, attempts, max_attempts, last_error FROM task WHERE status = 'dead';
+```
+
+A `dead` scoring task leaves its role waiting at `t0_pass` or `t1_pass`. The orphan sweep at the next start re-enqueues it once, and the Pipeline page offers Score again after that.
+
+Kestrel never submits an application, sends a message or acts on a third-party site for you. The queue only fetches public pages, calls your configured model, and writes to the local database.
+
+## Related
+
+- [Testing](Testing) for `tests/test_queue.py`, `tests/test_queue_lock_retry.py` and the fake LLM used for pipeline tests.
+- [Contributing](Contributing) for the check script to run before a push.
+- [CLI reference](CLI-Reference) for `kestrel worker`.
