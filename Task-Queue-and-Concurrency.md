@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Task queue and concurrency
 
@@ -12,8 +12,8 @@ The design follows hard rule 5 in `CLAUDE.md`: every unit of work is a task row,
 
 | Column | Meaning |
 |---|---|
-| `type` | What to do: `scrape`, `embed`, `t1`, `t2`, `rescore`, `build_stories`, `ollama_pull`, `ollama_create`. |
-| `payload` | JSON, usually `{"opportunity_id": N}` or `{"source_id": N}`, plus flags such as `requested` or `model_override`. |
+| `type` | What to do: `scrape`, `embed`, `t1`, `t2`, `rescore`, `t0_recheck`, `build_stories`, `ollama_pull`, `ollama_create`. |
+| `payload` | JSON, usually `{"opportunity_id": N}` or `{"source_id": N}`, plus flags such as `requested`, `model_override` or `lane`. |
 | `status` | `pending`, `leased`, `done`, `dead` or `cancelled`. |
 | `priority` | Higher runs first. Scoring tasks use `int(pre_score * 100)`, so the best Tier 0 survivors reach the models first. |
 | `attempts`, `max_attempts` | How many times it has been leased, and the ceiling (default 3). |
@@ -117,8 +117,8 @@ Each background task gets a done callback (`_log_task_failure`) so a task that d
 
 1. Re-read settings from the `setting` table layer, so a change in the UI applies with no restart.
 2. Drain `scrape` tasks, one source at a time. Each source rate-limits its own host, and running sources in parallel would only multiply that.
-3. Run the Tier 0 sweep. It moves `new` roles to `t0_pass` or `t0_reject` and enqueues a `t1` task per survivor.
-4. Drain `embed`, then `t1`, then `t2`.
+3. Re-check roles the rules set aside under an older profile (`recheck.drain`, below). Then run the Tier 0 sweep. It moves `new` roles to `t0_pass` or `t0_reject` and enqueues a `t1` task per survivor.
+4. Drain `embed`, then `t1`, then `t2`. If the app is otherwise idle, release the day's share of lane tasks and drain `t1` and `t2` once more (below).
 5. Build any stories the operator queued, check reranker drift (at most every 15 minutes unless Tier 1 ran), and run a liveness check at most hourly.
 6. If nothing was done, wait five seconds, then go again.
 
@@ -128,7 +128,19 @@ The worker finishes one tier completely before starting the next. With 16 GB of 
 
 Within a tier, `drain_tier` runs `concurrency` leases in parallel (`asyncio.gather` over that many coroutines). Tier 2 adds one more rule. Its claimable tasks are grouped by the model they will run on, which is the configured Tier 2 model or a per-task `model_override` from Score again. The configured model's group drains first, then the largest group, each to empty, so a mixed queue never alternates models.
 
-`CLAUDE.md` says tiers drain one at a time "unless the models are identical." The code has no such exception: it drains embed, `t1` and `t2` in that order whatever models they use.
+`CLAUDE.md` now says the same as the code: tiers drain one at a time with no exception when two tiers share a model. The worker drains embed, `t1` and `t2` in that order whatever models they use.
+
+### The background lane
+
+Roles from company boards that Kestrel found on its own (see [Adding a job board adapter](Adding-a-Job-Board-Adapter)) can number in the hundreds. A role the smart filter does not keep is stored and goes through Tier 0, but its `t1` task is created in the lane: payload `lane` is 1, `priority` is -1000, and the priority it will have once released is kept in `lane_priority` (`kestrel/pipeline/lane.py`). `claimable()` excludes lane tasks through `in_lane()` in `kestrel/queue/queue.py`, so the lease never takes one and the drain counts ignore them. A role you ask for with Score anyway or Score again is exempt and runs at once, and that request takes a waiting task out of the lane (`queue/rescore.py`).
+
+`release_due` runs at the end of a cycle, via `Worker.release_lane`. It frees tasks only when nothing else is claimable and no role waits for Tier 0. It frees at most `pipeline.lane_daily_cap` per local day (default 200, 0 turns it off), highest `pre_score` first, and stamps `lane_released_on` so the cap survives a restart. Freed tasks then drain tier by tier like any other. When Tier 1 or Tier 2 runs on an online model, `release_due` frees nothing, so the lane never spends money unprompted.
+
+The Sources page shows the waiting count and a Score everything now button. `POST /sources/score-everything` calls `release_all`, which frees every waiting task, ignores the daily cap and does not stay on. The page states the estimated time first (the median of the last 100 evaluation latencies, or a rough 60 seconds per role when fewer than five exist) and the cost on an online model, and the route refuses a request without the `confirm` field. All of this state lives on task rows, so a kill mid-way resumes (hard rule 5).
+
+### Re-checking set-aside roles
+
+Saving a profile change to anything the Tier 0 rules read queues a `t0_recheck` task, one live per track (`kestrel/pipeline/recheck.py`). The handler runs the rules only, with no model, over active roles at `t0_reject`, and moves each one that now passes back to `new` so the ordinary sweep carries it on. Roles you labeled, scored anyway or took into a pursuit are left alone. A fingerprint of the last completed inputs means a save that changes nothing queues nothing.
 
 ### Pause, hold and stop
 

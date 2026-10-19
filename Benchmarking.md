@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Benchmarking
 
@@ -76,7 +76,7 @@ The context check uses the native Ollama client, because the OpenAI-compatible e
 
 ## The gold set
 
-Two files ship in `evals/` at the repository root: `goldset.employment.jsonl` and `goldset.consulting.jsonl`. Each holds 20 synthetic entries with `"placeholder": true`. The employment set has 5 apply, 7 consider and 8 pass entries, and the consulting set has 5 pursue, 7 consider and 8 pass. An entry looks like this:
+Two files ship in `evals/` at the repository root, and byte-identical copies ship inside the package as `kestrel/resources/evals/`: `goldset.employment.jsonl` and `goldset.consulting.jsonl`. Each holds 20 synthetic entries with `"placeholder": true`. The employment set has 5 apply, 7 consider and 8 pass entries, and the consulting set has 5 pursue, 7 consider and 8 pass. An entry looks like this:
 
 ```json
 {
@@ -96,7 +96,7 @@ Two files ship in `evals/` at the repository root: `goldset.employment.jsonl` an
 
 This example is shortened and uses a fictional organization. `GoldEntry` in `kestrel/bench/harness.py` requires `track`, `title`, `org`, `description_md`, `gold_verdict` and `gold_score`, and ignores unknown keys. Consulting figures are day rates and employment figures are annual salary (`_COMP_INTERVAL`).
 
-Agreement and MAE against the placeholder files are invented data. They say nothing about any operator's judgment. After the table, `_bench` prints a note to that effect whenever a track's gold set is still the placeholder (`_goldset_is_placeholder()`). Validity, tokens and latency remain real.
+Agreement and MAE against the placeholder files are invented data. They say nothing about any operator's judgment. Before the table, `_bench` prints one `answer key:` line per track, "your labels" or "the shipped examples" (`goldset_label()`). After the table it prints a note whenever a track still uses the placeholder (`_goldset_is_placeholder()`). Validity, tokens and latency remain real.
 
 ### Regenerating from your own labels
 
@@ -105,17 +105,22 @@ kestrel goldset regen --track employment
 kestrel goldset regen --track consulting
 ```
 
-`regenerate_goldset()` in `kestrel/evals/goldset.py` converts the operator's labels into gold entries. It uses `labeled_examples()` from the learning loop, so a label and a verdict override share one definition of "the operator's judgment" (see [Learning Loop Internals](Learning-Loop-Internals)). The gold verdict is the operator's verdict when given, otherwise the verdict the thresholds derive from the score. It writes `evals/goldset.<track>.regenerated.jsonl` and never overwrites the shipped placeholder. Fewer than five labels are still written, with a logged warning that the sample is thin.
+`regenerate_goldset()` in `kestrel/evals/goldset.py` converts the operator's labels into gold entries. It uses `labeled_examples()` from the learning loop, so a label and a verdict override share one definition of "the operator's judgment" (see [Learning Loop Internals](Learning-Loop-Internals)). The gold verdict is the operator's verdict when given, otherwise the verdict the thresholds derive from the score. It writes `goldset.<track>.regenerated.jsonl` in the evals folder and never overwrites the placeholder. Fewer than five labels are still written, with a logged warning that the sample is thin.
 
-`paths.evals_dir()` resolves to `evals/` under the current working directory in a source checkout, and to an `evals` folder in the data directory in a frozen install. Nothing under `packaging/` copies the placeholder files into that folder, so on a packaged install `kestrel bench` reports a missing gold set until one is created there. In a source checkout it also depends on the working directory, so run it from the repository root.
+`paths.evals_dir()` resolves to `evals/` under the current working directory in a source checkout, and to an `evals` folder in the data directory in a frozen install. `goldset_source()` in `kestrel/bench/harness.py` picks the answer key in this order, and `load_goldset()` reads whatever it picks:
+
+1. `goldset.<track>.regenerated.jsonl` in the evals folder (kind `regenerated`, your labels).
+2. `goldset.<track>.jsonl` in the evals folder (kind `placeholder`).
+3. The placeholder copy packaged under `kestrel/resources/evals/`, read through `importlib.resources` (kind `packaged`).
+
+The packaged fallback applies only when no `gold_dir` is passed, so tests that pass one never see it. This is why `kestrel-cli bench` works in the installed app without any file in the data folder. In a source checkout step 2 depends on the working directory, so run it from the repository root; if the checkout has no `evals/` folder, step 3 still finds a key.
 
 ## Known gaps between code and documentation
 
 These are the places where the code differs from what the specs or user docs lead a reader to expect.
 
-1. The harness does not read the regenerated file. `load_goldset()` opens `goldset.<track>.jsonl` only. The `.regenerated.jsonl` file changes just one thing: when it exists, `_goldset_is_placeholder()` returns false and the placeholder note is suppressed. After a regen, `kestrel bench` still scores against the placeholder entries and no longer says so. To benchmark against your own labels today, put the regenerated entries in a file with the expected name in the folder `kestrel bench` reads, replacing or moving the placeholder file. There is no CLI flag for a different gold folder (`gold_dir` is a parameter of `load_goldset()` and `run_bench()` only).
-2. The Bench page does not run the harness. `kestrel/web/pages/bench.py` states why: a real run takes minutes per comparison and would block the shared event loop. Its Run button makes no model call. The table on the page is agreement between stored evaluations and the operator's labels, which is a different measurement from the CLI table. `SPEC-INTERFACES.md` describes the page as running the gold set. The page can still promote a model to a tier.
-3. The same label-versus-evaluation agreement appears on the Models page (`model_summary()` in `kestrel/analytics/models_history.py`). It says which model agrees with you. The bench CLI says which model agrees with the reference answers. `bench_summary()` on that page reports only the gold set state, because bench stores no results.
+1. The Bench page does not run the harness. `kestrel/web/pages/bench.py` states why: a real run takes minutes per comparison and would block the shared event loop. Its Run button makes no model call. The table on the page is agreement between stored evaluations and the operator's labels, which is a different measurement from the CLI table. `SPEC-INTERFACES.md` describes the page as running the gold set. The page can still promote a model to a tier.
+2. The same label-versus-evaluation agreement appears on the Models page (`model_summary()` in `kestrel/analytics/models_history.py`). It says which model agrees with you. The bench CLI says which model agrees with the reference answers. `bench_summary()` on that page reports only the gold set state, because bench stores no results.
 4. Bench persists nothing. The table is printed and discarded. Keep the output if you want to compare runs later.
 5. `SPEC-INTERFACES.md` shows `--models` as optional in the command table. The CLI requires it.
 

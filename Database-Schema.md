@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Database schema
 
@@ -55,7 +55,7 @@ Copying `kestrel.db` while the app runs can pair a stale main file with a WAL th
 - **JSON columns** hold structured values: settings dictionaries, evaluation dimensions, payloads. SQLite's `json_extract` reads them in queries.
 - **Enum-like columns are plain strings.** The allowed values live in `kestrel/db/enums.py` (`TASK_STATUS`, `PURSUIT_STATUS`, `SOURCE_KINDS` and so on). The migrations contain no `CHECK` constraints, so the application is the only thing enforcing them.
 - **Integer primary keys** everywhere except `setting` (keyed by name) and `opportunity_embedding` (keyed by its opportunity).
-- **Each model declares its own timestamp columns.** `kestrel/db/base.py` defines a `TimestampMixin`, but no model uses it at this commit.
+- **Each model declares its own timestamp columns.** `kestrel/db/base.py` holds only the declarative base and the timestamp helpers. The unused `TimestampMixin` it once defined was removed.
 
 ## The tables
 

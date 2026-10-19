@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Preflight and diagnostics
 

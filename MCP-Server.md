@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # MCP server
 
@@ -66,7 +66,7 @@ All read tools return JSON. A missing record returns `{"error": "not found"}` in
 | `get_pursuits` | `track` | Pursuits with `pursuit_id`, `opportunity_id`, `track`, `status`, `next_action`, `next_action_at`, `title`, `org`. |
 | `get_org` | `org_id` (required) | Organization with `size_band`, `sector`, `ownership`, `signals`, latest research (`summary_md`, `signals`, `unknowns`) and contacts (`name`, `title`, `type`). |
 | `get_story_bank` | none | Canonical interview stories (`id`, `title`, `themes`, `use_count`, `operator_edited`) and a `coverage` block with `total`, `gaps`, `covered` and `note`. |
-| `get_comp_intel` | `title` (required), `geo_bucket`, `org_size_band`, `currency` (default `USD`) | Compensation range with `n`, `sufficient`, `scope`, `median`, `p25`, `p75`, `low`, `high` and an insufficiency message. Fewer than five observations is reported as insufficient. |
+| `get_comp_intel` | `title` (required), `geo_bucket`, `org_size_band`, `currency` (default `USD`) | Compensation range with `n`, `sufficient`, `scope`, `median`, `p25`, `p75`, `low`, `high` and an insufficiency message. Fewer than five observations is reported as insufficient, with a message such as "not enough data yet (3 of the 5 needed)". |
 | `get_analytics` | `track` (default `employment`) | `{"track", "funnel", "score_vs_outcome"}` with sample sizes. |
 | `get_run_status` | none | Live pipeline activity: `tasks`, `latest_run`, `quarantined`. |
 

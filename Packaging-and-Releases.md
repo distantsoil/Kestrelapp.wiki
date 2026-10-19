@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Packaging and releases
 
@@ -16,7 +16,7 @@ That entry point does two jobs. With no arguments it opens the desktop app. With
 Kestrel.exe                      opens the window
 kestrel-cli.exe doctor --quick   Windows console twin, runs the CLI
 Kestrel.app/Contents/MacOS/Kestrel doctor --quick     macOS
-./Kestrel-0.5.0-x86_64.AppImage doctor --quick        Linux
+./Kestrel-0.6.1-x86_64.AppImage doctor --quick        Linux
 ```
 
 Windows gets a second executable from the same build because a windowed program has no console to print CLI output to. `kestrel-cli.exe` shares the same `_internal` folder, so it adds a few hundred kilobytes, not a second copy of the app. It cannot be called `kestrel.exe`, since NTFS is case-insensitive and that would collide with `Kestrel.exe`.
@@ -64,16 +64,16 @@ A frozen app fails in ways the source tree never does, usually on the first laun
 | Package data is not on `__file__`-relative paths | Config, prompts, templates and static files load through `importlib.resources` (`kestrel/paths.py`) and ship as `datas`. `test_every_package_data_file_is_shipped` compares the repo against the spec. |
 | Alembic cannot import its migrations from the archive | `versions/*.py` ship as data files, keeping the `kestrel/` prefix, and the config uses an absolute `script_location` and a plain `sqlite://` URL. See [Database schema](Database-Schema). |
 | `tiktoken` downloads its encoding on first use | `cl100k_base` is vendored in `kestrel/resources/tiktoken_cache`, and `kestrel/ingest/tokens.py` points `TIKTOKEN_CACHE_DIR` at it, so tokenizing works offline. |
-| JobSpy's TLS library is a native DLL loaded with `ctypes` | `collect_dynamic_libs("tls_client")` ships it. On Windows, `kestrel/__init__.py` also imports `tls_client` first, because loading its Go DLL after onnxruntime, scipy and cryptography kills the process. |
+| JobSpy's HTTP library is a native extension with a sibling folder | JobSpy 1.3.0 uses `curl_cffi`, which loads libcurl-impersonate from a delvewheel folder named `curl_cffi.libs` next to the package. That folder is not a Python package, so `packaging/kestrel.spec` adds its files to the bundle root by name beside `collect_all("curl_cffi")`. The earlier `tls_client` Go library and the Windows preload in `kestrel/__init__.py` are gone, because the same native libraries now load cleanly in either order (`tests/test_native_load_order.py` guards that). |
 | scikit-learn's worker pool relaunches the app | The reranker uses `HistGradientBoostingRegressor`, which does not start a loky pool (`kestrel/learning/reranker.py`). When frozen, `kestrel/__init__.py` also sets `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `MKL_NUM_THREADS` to 1 unless the user set them. |
 | Pickled models are tied to a scikit-learn version | `ml_model.sklearn_version` is recorded; a mismatched artifact is refused and Tier 1 falls back to the language model. |
 | PDF rendering needs a browser | Playwright tries `KESTREL_BROWSER_PATH`, then Edge, then Chrome, then Playwright's own Chromium (`launch_plan` in `kestrel/docs/render.py`). The installer bundles none of them. |
-| A second launch must not start a second app | Windows uses a `Local\Kestrel` mutex (`Local`, not `Global`, which needs a privilege and blocks a second Windows user). macOS and Linux use an exclusive `flock` on `kestrel.lock`. A lock only detects, so the second instance posts `/api/focus` to the running one, found through `runtime.json`. |
+| A second launch must not start a second app | Windows uses a `Local\Kestrel` mutex for the default data folder (`Local`, not `Global`, which needs a privilege and blocks a second Windows user); a custom data folder gets `Local\Kestrel-<8 hex>` from a hash of its real path. macOS and Linux use an exclusive `flock` on `kestrel.lock`. A lock only detects, so the second instance posts `/api/focus` to the running one, found through `runtime.json`. |
 | The installer overwrites a running app | `kestrel.iss` sets `AppMutex=Local\Kestrel`, which must match `MUTEX_NAME` in `kestrel/desktop/shell.py` byte for byte. A test checks it. |
 | No GTK WebKit on Linux | `pywebview` cannot open a window, so the shell falls back to the default browser and shows what is missing (`kestrel/desktop/linux_check.py`). |
 | LGPL libraries inside a compiled archive | `pystray` and `python-xlib` are collected as plain `.py` files (`module_collection_mode`), so a user can replace them as the license requires. |
 
-On Linux the AppImage mounts itself with FUSE. The build pins the AppImage runtime by SHA-256. `docs/RELEASING.md` says that runtime extracts itself when `fusermount` is missing, while the header of `build_appimage.sh` says to run with `--appimage-extract-and-run` when libfuse2 is absent. If an AppImage will not start on a machine without FUSE, pass the flag.
+On Linux the AppImage mounts itself with FUSE and needs `libfuse2` on the machine that runs it. Where it is missing, run it with `--appimage-extract-and-run`, as the header of `build_appimage.sh` and `docs/RELEASING.md` both say. The build pins the AppImage runtime by SHA-256.
 
 ### Check a frozen build
 
@@ -97,14 +97,22 @@ preflight, then linux + macos + windows in parallel, then release, then website
 
 | Job | Does |
 |---|---|
-| `preflight` | Runs `scripts/changelog_section.py` for the version and fails early if the `CHANGELOG.md` section is missing. For a stable tag it also checks that the `WEBSITE_TOKEN` secret is set, before any installer is built. |
+| `preflight` | Runs `scripts/changelog_section.py` for the version and fails early if the `CHANGELOG.md` section is missing. It fails a tag push whose version differs from `__version__` in `kestrel/__init__.py` (a prerelease suffix is ignored), and a tag whose GitHub Release is already published. For a stable tag it also checks that the `WEBSITE_TOKEN` secret is set, before any installer is built. |
 | `linux`, `macos`, `windows` | Fetch the embedding model, build, smoke-test the frozen CLI, write a `SIGNING-<platform>.txt` marker, upload artifacts. |
-| `release` | Downloads the artifacts, writes `SHA256SUMS.txt` and a combined `SIGNING.txt`, builds the release body from the CHANGELOG section plus the signing lines, and publishes the GitHub Release. A tag with a hyphen (`v0.6.0-rc.1`) is marked as a prerelease. |
+| `release` | Downloads the artifacts, writes `SHA256SUMS.txt` and a combined `SIGNING.txt`, builds the release body from the CHANGELOG section plus the signing lines, creates the GitHub Release as a draft, uploads every installer to it, and only then publishes it. A tag with a hyphen (`v0.6.0-rc.1`) is marked as a prerelease. |
 | `website` | Stable tags only. Builds `latest.json` and commits it to the website repository. |
 
 The release job does not write `latest.json`. The separate `website` job does, after `release` succeeds.
 
-Nothing checks that the tag equals `__version__`. The installers are named from `__version__`, while the release and the changelog check use the tag. Bump the version, commit, then tag.
+The installers are named from `__version__`, while the release and the changelog check use the tag, so preflight requires the two to match. Bump the version, commit, then tag.
+
+### Draft, upload, publish
+
+The public repository has immutable releases: a published release takes no more uploads, and its tag can never be reused, even after the release is deleted. Create a release only by pushing a tag. If someone publishes a release for the tag from the Releases page before the build ends, it is stuck without installers and the version has to move on. That happened to 0.6.0: the tag was made but the release was never published with installers, so 0.6.1 is the first release of those changes. The `release` job therefore uploads to a draft and publishes it with a `PATCH` that sets `draft=false`, and preflight fails early if the tag already has a published release. A draft is invisible to the read-only preflight token, so a draft left by a failed run does not block a re-run. `tests/test_packaging.py` pins both steps.
+
+## Version numbers
+
+Kestrel uses semantic versioning (`MAJOR.MINOR.PATCH`). While the major number is 0, any minor release may change behavior, so read the notes before updating. Release candidates such as `0.7.0-rc.1` are never offered as updates: the update checker reads only `latest.json`, and the feed builder refuses a hyphenated version (`scripts/build_latest_json.py`) and the `website` job skips such a tag. The user-facing explanation is at [kestrelapp.co/docs/versions](https://kestrelapp.co/docs/versions).
 
 ### Signing
 
@@ -149,7 +157,7 @@ On the app side, `kestrel/services/updater.py` polls `https://kestrelapp.co/late
 - `WEBSITE_TOKEN` appears only as the checkout token input;
 - the `.iss` has no stray preprocessor lines, installs the one-folder output, and offers data cleanup safely;
 - the AppImage script pins its tools by checksum;
-- the spec ships JobSpy's TLS library, and the app never imports a module the spec excludes.
+- the spec ships JobSpy's `curl_cffi` library and its `curl_cffi.libs` folder, and the app never imports a module the spec excludes.
 
 On Windows, `ci.yml` also compiles the real `kestrel.iss` against a stub program folder, so the Pascal in its `[Code]` section is checked on every pull request.
 

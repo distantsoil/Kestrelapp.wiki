@@ -1,8 +1,8 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Adding a job board adapter
 
-A new ATS or job board is a code adapter, not a configuration entry: one module, one fixture, one test and a few registry lines. This page follows `docs/SOURCES.md` ("Adding an adapter") and the six adapters in `kestrel/ingest/adapters/`: `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters` and `jobspy`. Related pages: [CLI reference](CLI-Reference), [REST API](REST-API), [MCP server](MCP-Server).
+A new ATS or job board is a code adapter, not a configuration entry: one module, one fixture, one test and a few registry lines. This page follows `docs/SOURCES.md` ("Adding an adapter") and the six adapters in `kestrel/ingest/adapters/`: `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters` and `jobspy`. The `jobspy` adapter asks Indeed and Glassdoor by default (`DEFAULT_SITES` in `kestrel/ingest/adapters/jobspy.py`); Google Jobs returns nothing through the library and LinkedIn is refused. Related pages: [CLI reference](CLI-Reference), [REST API](REST-API), [MCP server](MCP-Server).
 
 Two of Kestrel's hard rules (`CLAUDE.md`) shape every adapter.
 
@@ -56,6 +56,15 @@ There is no `source_kind`, `source_id` or `posted_at` field. The runner already 
 3. On `SourceConfigError` or `AdapterError` it records the message and increments the source's failure counter. Any other exception is logged as `scrape_unexpected_error` and counted the same way, so an uncaught `httpx.HTTPStatusError` still produces a `partial` run and not a crash. Raising `AdapterError` gives you a readable message instead.
 4. Normalizes and stores each posting separately. One bad posting increments an error count and does not fail the source.
 5. Marks the run `ok` or `partial`. Three consecutive failures disable the source and create a notification. Any success, including an empty one, resets the counter.
+6. For a `jobspy` source only, it records postings per job board in `counts["by_site"]` (from the `site` tag JobSpy puts in `raw`), so the Sources page can say when a board found nothing. It then calls `discover_boards` (below). A failure there is logged and never changes how the run went.
+
+### Company boards found from job links
+
+You cannot search Greenhouse, Lever, Ashby, Workday or SmartRecruiters across companies, so Kestrel finds boards from the links in JobSpy results. `kestrel/ingest/board_discovery.py` reads each posting's `apply_url` and `url`, matches the host exactly (`board_from_url`), and adds a `Source` for each board it does not already have, with `origin="discovered"`, a 24 hour cadence, and the enabled state of the search that found it. A `grnh.se` short link is followed one hop, at most 20 per run. At most 40 found boards exist per track. A board already present in any state is never added again, so a company you turned off stays off. Found boards are read directly from then on, and dedup ranks that copy first.
+
+Roles from a found board go through a smart filter (`kestrel/ingest/smart_filter.py`). A role is kept when its level is unknown or at or above your floor and its field words overlap your target titles or at least two of your pursuits. The rest are stored and sent through Tier 0 as usual, but their first scoring task waits in a background lane. See [Task queue and concurrency](Task-Queue-and-Concurrency). Nothing is rejected.
+
+If your new adapter is for a platform with a public board URL, add its host pattern to `board_from_url` and its entry to `PLATFORMS` so a link can lead to it. Otherwise it is added by hand only.
 
 A scan never crosses the line into acting for you. It reads, stores and enqueues embedding work.
 
@@ -337,4 +346,4 @@ These come from the adapters' own docstrings, which record what was verified aga
 - Workday: the job list is a POST capped at 20 per page with no description. The detail is a separate GET, and `postedOn` in the list is a human string, not a date.
 - SmartRecruiters: the title is `name`, the list carries no description, and identifiers are case sensitive.
 - Ashby: the board token is case sensitive. Compensation is absent, not zero, unless the board shows it.
-- JobSpy: synchronous, so it runs in `asyncio.to_thread()`.
+- JobSpy: synchronous, so it runs in `asyncio.to_thread()`. A source that names no boards asks Indeed and Glassdoor, never every site JobSpy knows.

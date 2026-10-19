@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # CLI reference
 
@@ -86,7 +86,7 @@ Inside it, `config/` holds the YAML files, `data/kestrel.db` is the SQLite datab
 | `reset` | Back up, then wipe to a first-run state. |
 | `version` | Print the version. |
 | `screenshots` | Capture documentation screenshots (source checkout only). |
-| `research` | Stub, not implemented. |
+| `research` | Run company research for an organization Kestrel already knows. |
 
 ## Setup and health
 
@@ -266,7 +266,7 @@ kestrel render 1 --opportunity 42 --redact
 |---|---|
 | `kestrel calibrate [--track TEXT]` | Recompute dimension-weight proposals from your labels, for both tracks by default. It never applies a proposal. Accept or reject it in the app, or through `POST /api/learning/calibration/{cal_id}/accept` ([REST API](REST-API)). With too few labels it prints that no proposal is possible yet. |
 | `kestrel train [--track TEXT]` | Train and evaluate the reranker, for both tracks by default. It is promoted only if all four criteria hold on held-out data. Prints `n_labeled`, `promoted`, the criteria and metrics, or the reason it did not train. |
-| `kestrel goldset regen --track TEXT` | Write `evals/goldset.<track>.regenerated.jsonl` from your labels. `--track` is required and must be `employment` or `consulting`, otherwise exit 1. It never overwrites the shipped `evals/goldset.<track>.jsonl`. |
+| `kestrel goldset regen --track TEXT` | Write `goldset.<track>.regenerated.jsonl` in the evals folder from your labels. `bench` uses it in place of the shipped examples. `--track` is required and must be `employment` or `consulting`, otherwise exit 1. It never overwrites the `goldset.<track>.jsonl` placeholder. |
 
 `calibrate` has no `--accept` or `--reject` option, and `train` has no `--force` option.
 
@@ -279,7 +279,7 @@ kestrel render 1 --opportunity 42 --redact
 | `--models TEXT` | Required. Comma-separated Ollama model names. |
 | `--prompt-version TEXT` | Comma-separated prompt versions such as `evaluate/v1`. |
 
-Vary the models or the prompt versions, never both in one run. Models that are not comparable to a real Tier 2 candidate are listed with a warning before the table. If a gold set is still the shipped placeholder, the command says so. On a configuration error it exits 2. There is no `--hosted` or `--format` option; `bench` takes Ollama model names only (`kestrel/cli.py`, `bench`).
+Vary the models or the prompt versions, never both in one run. Models that are not comparable to a real Tier 2 candidate are listed with a warning before the table. Before each table it prints which answer key the track used, "your labels" or "the shipped examples", and it warns when that key is still the placeholder. The key is looked up in the order described in [Benchmarking](Benchmarking), including a copy packaged inside the app, so `bench` also works in the installed app. On a configuration error it exits 2. There is no `--hosted` or `--format` option; `bench` takes Ollama model names only (`kestrel/cli.py`, `bench`).
 
 ```bash
 kestrel bench --models model-a,model-b
@@ -334,17 +334,4 @@ It refuses with exit 2 if Kestrel is running, or if the folder does not look lik
 
 ### Other commands
 
-`kestrel version` prints the version string. `kestrel screenshots` runs `scripts/capture_screenshots.py` against fictional seed data to regenerate `docs/images/`. It needs a source checkout and Edge through Playwright, and exits 2 if the script is missing. `kestrel research ORG` is a stub that prints `` `kestrel research` is not yet implemented (arrives in Phase 9). `` and does nothing else.
-
-## Exit codes
-
-The code defines no numbering scheme beyond the cases below. A command that succeeds exits 0. Typer exits 2 for a usage error such as an unknown option.
-
-| Code | Where it comes from |
-|---|---|
-| 1 | `doctor` with a blocking failure; `models build` with no Modelfiles or a failed build; `scan` or `run` when hosted mode is not available; `goldset regen` with an unknown track; `reset` or `restore` refused or declined. |
-| 2 | `reset` or `restore` while the app runs; `reset` on a folder that is not Kestrel's; `escalate` when the preview reports a problem; `provider` with an unknown backend; `bench` configuration error; `screenshots` outside a source checkout. |
-
-## Running before you push
-
-Contributors run `uv run --extra dev python scripts/check.py` before every push. See [Contributing](Contributing).
+`kestrel version` prints the version string. `kestrel screenshots` runs `scripts/capture_screenshots.py` against fictional seed data to regenerate `docs/images/`. It needs a source checkout and Edge through Playwright, and exits 2 if the script is missing. `kestrel research ORG [--id N]` runs the same company research as the role page, through `run_org_research` in `kestrel/services/org_research.py`. The organization must already exist: the name is matched against normalized org names, exactly first and then by substring, and nothing is created. No match exits 1. More than one match lists the ids and exits 1, and `--id` picks one. It fetches public pages only, with the usual User-Agent, rate limit and `robots.txt` handling, and sends nothing anywhere. When fewer than two sources were available it prints `INSUFFICIENT` instead of a summary, as the sample-size rule requires. Otherwise it prints the summary, signals with their sources, unknowns and the suggested angle.

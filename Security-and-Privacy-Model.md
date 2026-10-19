@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Security and privacy model
 
@@ -64,7 +64,7 @@ Confidential mode is for a search your current employer must not see. When it is
 
 **What is hidden.** You mark a role in a document as current. That role carries an editable list of names to hide: the label as written, with corporate suffixes stripped, and the all-caps form of each. A name matches exactly as typed, case-sensitive, on whole-word boundaries. Nothing else is inferred. The editor warns when a name is also an everyday word. Other employers in your documents are protected, so "Joined Acme Labs" survives when "Acme" is the current one.
 
-**Where it applies.** List views, the JSON API, MCP, rendered documents and previews show your "Show it as" text instead (`kestrel/web/redact.py`). Notifications, including ntfy and webhook deliveries, are redacted before they leave (`kestrel/services/delivery.py`). The diagnostics bundle redacts logs and settings.
+**Where it applies.** List views, the JSON API, MCP, rendered documents and previews show your "Show it as" text instead (`kestrel/web/redact.py`). The Offers page is covered too: competing offers, the pursuit picker, the offer terms you typed, and the negotiation scripts all show it (`kestrel/web/pages/offers.py`). Your own walk-away figure is left unchanged. Notifications, including ntfy and webhook deliveries, are redacted before they leave (`kestrel/services/delivery.py`). The diagnostics bundle redacts logs and settings.
 
 **Online sends use random codes.** For a hosted or Tier 3 send, each hidden text becomes a fresh eight-character code, different on every call, and the reply is restored by swapping exactly those codes back. A reply that still carries a code, or five characters of one, is a failed attempt: one repair, then quarantine.
 
@@ -83,9 +83,13 @@ The data-home `.env` is the only place an API key may live. Keys never go in cod
 - **A private store, not the environment.** `load_dotenv_into_environ` loads secrets into a private in-process store and never into `os.environ`, so programs Kestrel launches do not inherit them. Non-secret names go to the environment without overriding a real variable.
 - **Settings name the variable.** A backend's `api_key_env` holds the variable name, not the key.
 - **System keys are ignored by default.** A same-named variable in the system environment (an `OPENAI_API_KEY` another tool uses) is not used unless `KESTREL_USE_SYSTEM_KEYS=1`. Even then, a key saved in Kestrel wins.
-- **Backups.** The backup zip never includes `.env`.
+- **Backups.** The backup zip never includes `.env`. It also never contains the LAN shared key, which is the one secret the database itself holds (`server.shared_secret` in the `setting` table). `_strip_secrets` in `kestrel/services/backup.py` deletes the row from the staged copy before zipping, never from the live database, and vacuums the copy so no earlier value stays in free pages. A restore keeps the key the machine already has and puts it back after writing the database, so an older backup cannot replace it. On a different computer, set up LAN pairing again.
 
-The backup zip is a snapshot of the whole database, so it also holds your documents, contacts and stored settings. Treat backup files as sensitive.
+The backup zip is a snapshot of the rest of the database, so it still holds your documents, contacts and stored settings. Treat backup files as sensitive.
+
+## Error messages
+
+Exception text can carry a file path, a URL or a key, so pages no longer show it. `plain_error` in `kestrel/web/errors.py` maps an exception to a short safe reason (for example "permission was denied" or "the file was not found"), or to the exception class name plus a pointer to the log. The caller logs the real exception with context through `structlog`. Restore and backup errors follow the same rule (D-SEC-1 in code comments). Text you type into a form and that a page echoes back is HTML-escaped, which `tests/test_security_escaping.py` checks. A new handler that returns an error to a page should call `plain_error` and log the original.
 
 ## The diagnostics bundle
 

@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Architecture overview
 
@@ -20,7 +20,7 @@ Desktop shell (kestrel/desktop/shell.py)
   FastAPI app, built by build_app() in kestrel/web/app.py
       page routers (kestrel/web/pages/*.py) + REST routes (/api/*)
       lifespan starts these tasks on uvicorn's single event loop:
-          worker loop     scrape -> Tier 0 -> embed -> Tier 1 -> Tier 2 -> stories, drift, liveness
+          worker loop     scrape -> re-check -> Tier 0 -> embed -> Tier 1 -> Tier 2 -> lane release -> stories, drift, liveness
           scheduler loop  enqueues due scrapes (desktop shell only)
           delivery loop, setup-models loop, update check, stall monitor
           MCP server      optional, off by default
@@ -62,7 +62,7 @@ All paths are under `kestrel/` in the repository.
 
 ### 1. Ingestion
 
-A source is a row in the `source` table with a `kind` (`SOURCE_KINDS` in `db/enums.py`). Employment sources have adapters registered in `ingest/adapters/__init__.py`: `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters` and `jobspy`. Consulting signal sources are `sec_edgar`, `sam_gov`, `pe_portfolio` and `rss` (`SIGNAL_SOURCE_KINDS` in `ingest/signal_sources/__init__.py`). The `page` and `manual` kinds are accepted without an automated fetch (`ingest/catalog.py`). A single posting can also be handed over with `manual_ingest` in `ingest/manual.py`, which `POST /api/opportunities/ingest` and the MCP `ingest_opportunity` tool both call.
+A source is a row in the `source` table with a `kind` (`SOURCE_KINDS` in `db/enums.py`). Employment sources have adapters registered in `ingest/adapters/__init__.py`: `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters` and `jobspy`. A `jobspy` source asks Indeed and Glassdoor unless it names other boards. Consulting signal sources are `sec_edgar`, `sam_gov`, `pe_portfolio` and `rss` (`SIGNAL_SOURCE_KINDS` in `ingest/signal_sources/__init__.py`). The `page` and `manual` kinds are accepted without an automated fetch (`ingest/catalog.py`). A single posting can also be handed over with `manual_ingest` in `ingest/manual.py`, which `POST /api/opportunities/ingest` and the MCP `ingest_opportunity` tool both call.
 
 An adapter implements the `SourceAdapter` protocol in `ingest/base.py`: a pure `validate_config` and an async `fetch` that returns `RawPosting` objects. Adapters never touch the database.
 
@@ -72,16 +72,19 @@ An adapter implements the `SourceAdapter` protocol in `ingest/base.py`: a pure `
 2. Normalization resolves the organization, parses location and compensation, computes the content hash, assigns a dedup group, computes a ghost score and writes a `comp_observation`.
 3. It commits per posting, in the same transaction as an `embed` task for that opportunity, so a crash keeps what was already stored.
 4. A recoverable error makes the run `partial` and never aborts the batch. Three consecutive failures disable the source and add a notification.
+5. After a `jobspy` run, `discover_boards` (`ingest/board_discovery.py`) reads the postings' links. When one points at a company's own Greenhouse, Lever, Ashby, Workday or SmartRecruiters board, a new source for that board is added with `origin="discovered"`, read once a day. A board already present in any state is never re-added, so one you turned off stays off, and each track holds at most 40 found boards.
 
 New opportunities start at stage `new`.
 
 Dedup has two passes (`_assign_dedup_group` in `ingest/normalize.py`). The first matches the exact content hash, which `content_hash` in `ingest/dedup.py` builds from organization, title and normalized description. The second matches titles within the same organization and track when token Jaccard similarity is above 0.85. When postings share a group, `_PRIORITY` in `ingest/dedup.py` ranks the source: company ATS first, then `page`, then JobSpy boards. A new posting that lands in a group where you already applied is hidden on arrival as a re-post (`suppress_if_applied`). The semantic dedup pass in SPEC.md 5.5 does not exist yet; the docstring of `pipeline/embed.py` says so.
 
-Scrapes run as `scrape` tasks. The scheduler loop in `web/app.py` calls `enqueue_due_scrapes` (`ingest/scheduler.py`) about once a minute. Shipped sources start disabled (`_seed_shipped_sources` in `web/app.py`), so nothing scrapes until a source is enabled. The `scheduler.enabled` setting exists in `config.py` and `resources/config/settings.yml`, but at this commit no code outside `config.py` reads it, so do not treat it as a working kill switch.
+Scrapes run as `scrape` tasks. The scheduler loop in `web/app.py` calls `enqueue_due_scrapes` (`ingest/scheduler.py`) about once a minute. Shipped sources start disabled (`_seed_shipped_sources` in `web/app.py`), so nothing scrapes until a source is enabled. The `scheduler.enabled` setting that earlier versions carried, which nothing read, has been removed. The only unattended-scan guard is that shipped sources start disabled.
 
 ### 2. Tier 0: rules
 
 `run_tier0_batch` in `pipeline/tier0.py` sweeps opportunities at stage `new` and moves each to `t0_pass` or `t0_reject`. It commits per opportunity and enqueues one `t1` task per survivor. Survivors are sorted by `pre_score`, so the best candidates reach the models first.
+
+One exception shapes the queue. A survivor from a found company board that the smart filter (`ingest/smart_filter.py`) does not keep gets its `t1` task in a background lane, at priority -1000. Lane tasks are not claimable. When Kestrel is idle at the end of a cycle, `pipeline/lane.py` frees up to `pipeline.lane_daily_cap` of them (200 by default) per day, best `pre_score` first, and they then drain like any other task. Nothing is rejected. The Sources page offers Score everything now to free them all after stating the time and, on an online model, the cost. When the profile rules change, `pipeline/recheck.py` gives roles at `t0_reject` a second look with rules only. Details are in [Task queue and concurrency](Task-Queue-and-Concurrency).
 
 Rules live in `resources/config/filters.yml`, per track. Hard blockers reject on the first match. Soft signals add weights to `pre_score`. Expressions run through `simpleeval` and may call only the helpers in `rules/helpers.py`, all of which accept `None`. An unknown title, a missing date or an unparseable location passes. `check_filters` in `rules/helpers.py` rejects comprehensions and generator expressions, `kestrel doctor` runs it (`doctor.py`), and `tests/test_filters_load.py` guards the shipped file.
 
@@ -140,6 +143,7 @@ Every unit of background work is a row in the `task` table (`Task` in `db/models
 | `scrape` | scheduler, Scan now, MCP | `Worker.drain_scrapes` |
 | `embed` | ingestion | `pipeline/embed.py` |
 | `t1`, `t2` | Tier 0, Tier 1, Score again | `handle_t1`, `handle_t2` |
+| `t0_recheck` | saving a profile change | `pipeline/recheck.py` |
 | `build_stories` | the My stories page | `interview/story_task.py` |
 | `ollama_pull`, `ollama_create` | the Setup page | `services/model_tasks.py` |
 
@@ -188,7 +192,7 @@ The UI is server-rendered. `web/app.py` mounts Jinja templates (`web/templates/`
 
 One executable serves two jobs. `desktop/__main__.py` opens the window when started with no arguments and runs the `kestrel` CLI when given any. `run_desktop` in `desktop/shell.py` then does the following, in order:
 
-1. Take the single-instance lock: a `Local\Kestrel` mutex on Windows, an exclusive lock on `kestrel.lock` in the data folder on macOS and Linux. A second launch posts to `/api/focus` on the running instance and exits.
+1. Take the single-instance lock: a `Local\Kestrel` mutex on Windows (a data folder other than the default gets `Local\Kestrel-<8 hex>` from a hash of its real path, so two folders never share a lock), an exclusive lock on `kestrel.lock` in the data folder on macOS and Linux. A second launch posts to `/api/focus` on the running instance and exits.
 2. Resolve paths, configure logging, and run Alembic migrations (`db/migrate.py`).
 3. Start uvicorn on a non-main thread (`start_server`), binding the first free port from 8765 to 8774 (`PORT_LADDER` in `web/serve.py`), and wait up to 30 seconds for `/health`.
 4. Write `runtime.json`, run the quick preflight, create the window and the tray, then call `webview.start()`, which blocks the main thread.

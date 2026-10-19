@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Testing
 
@@ -8,7 +8,7 @@ The rules come from `CLAUDE.md`: tests are written alongside the code, never aft
 
 ## Layout
 
-The suite is flat. `tests/` holds 160 `test_*.py` modules with about 1,900 test functions, plus a few helpers:
+The suite is flat. `tests/` holds 177 `test_*.py` modules with about 2,000 test functions, plus a few helpers:
 
 | File | Purpose |
 |---|---|
@@ -50,7 +50,7 @@ The fixture builds the database by running the real Alembic chain (`migrate.run_
 
 ## No live endpoints
 
-HTTP is mocked at the transport. 35 test files use `respx`, and a few use `httpx.MockTransport`. `respx.mock` raises when a request matches no registered route, so a test that accidentally reaches for the network fails instead of passing quietly. Nothing blocks sockets globally; the protection is that tests are written with mocks and reviewed for it.
+HTTP is mocked at the transport. 36 test files use `respx`, and a few use `httpx.MockTransport`. `respx.mock` raises when a request matches no registered route, so a test that accidentally reaches for the network fails instead of passing quietly. Nothing blocks sockets globally; the protection is that tests are written with mocks and reviewed for it.
 
 An adapter test looks like this:
 
@@ -115,7 +115,7 @@ These tests each stop a specific mistake from shipping:
 
 | Test | Guards against |
 |---|---|
-| `tests/test_filters_load.py` | A Tier 0 rule that the expression engine cannot evaluate. `simpleeval` has no generator expressions, so one in `filters.yml` would make the shipped config fail on a user's first run. |
+| `tests/test_filters_load.py` | A Tier 0 rule that the expression engine cannot evaluate. The AST guard in `kestrel/rules/helpers.py` rejects a generator expression, so one in `filters.yml` would make the shipped config fail on a user's first run. |
 | `tests/test_db_schema.py` | A missing table or index, and a connection without WAL, the busy timeout or foreign keys. |
 | `tests/test_prompts.py`, `tests/test_prompt_budgets.py` | A prompt that does not load, or one that no longer fits its tier's context window with room for output. |
 | `tests/test_packaging.py`, `tests/test_notices.py` | A broken spec, installer script, workflow or license notice. See [Packaging and releases](Packaging-and-Releases). |

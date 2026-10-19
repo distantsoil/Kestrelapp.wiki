@@ -1,4 +1,4 @@
-Checked against commit 234f8b9 (v0.5.0) on October 18, 2026.
+Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Filter rules
 
@@ -82,11 +82,7 @@ Every helper is null-safe. A `None` in gives the safe answer out: False for pred
 
 ## Why generator expressions are banned
 
-A rule like `any(t in opp.title for t in profile.target_titles)` is a generator expression. The repo docs and the code disagree on why it fails.
-
-`CLAUDE.md` and SPEC.md section 6.1 say `simpleeval` cannot evaluate generator expressions and raises `FeatureNotAvailable` at config load. The code comment in `kestrel/rules/helpers.py` says otherwise for the evaluator Kestrel uses: `EvalWithCompoundTypes` in simpleeval 1.0.7 would evaluate a generator expression. Kestrel needs that class so list literals such as `['greenhouse', 'lever']` work in `source_kind_in`.
-
-So the ban does not rely on simpleeval failing. `check_filters()` parses each `when:` with `ast.parse` and rejects `GeneratorExp`, `ListComp`, `SetComp`, `DictComp` and `Lambda` nodes before evaluating anything. List and dict literals are allowed. The reasons for the ban are the same either way: the rule language stays small, every list operation is a named and tested helper, and a rule cannot do anything the helpers do not allow.
+A rule like `any(t in opp.title for t in profile.target_titles)` is a generator expression, and it is banned. `CLAUDE.md` and SPEC.md section 6.1 now agree with the code on how the ban works. The code comment in `kestrel/rules/helpers.py` notes that `EvalWithCompoundTypes` in simpleeval 1.0.7, which Kestrel needs so that list literals such as `['greenhouse', 'lever']` work in `source_kind_in`, would evaluate a generator expression. So the ban does not rely on simpleeval failing. `check_filters()` runs `_assert_no_comprehensions`, which parses each `when:` with `ast.parse` and rejects `GeneratorExp`, `ListComp`, `SetComp`, `DictComp` and `Lambda` nodes before evaluating anything, at config load and with a message that names the rule. Do not remove or loosen that guard. List and dict literals are allowed. The reasons for the ban are the same either way: the rule language stays small, every list operation is a named and tested helper, and a rule cannot do anything the helpers do not allow.
 
 `tests/test_filters_load.py` guards this. It checks that the packaged file evaluates cleanly, that a generator expression is rejected directly and when wrapped in `max(...)`, that list literals still pass, and that an unknown symbol fails. Keep it green.
 
