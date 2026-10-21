@@ -2,7 +2,7 @@ Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
 
 # Adding a job board adapter
 
-A new ATS or job board is a code adapter, not a configuration entry: one module, one fixture, one test and a few registry lines. This page follows `docs/SOURCES.md` ("Adding an adapter") and the six adapters in `kestrel/ingest/adapters/`: `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters` and `jobspy`. The `jobspy` adapter asks Indeed and Glassdoor by default (`DEFAULT_SITES` in `kestrel/ingest/adapters/jobspy.py`); Google Jobs returns nothing through the library and LinkedIn is refused. Related pages: [CLI reference](CLI-Reference), [REST API](REST-API), [MCP server](MCP-Server).
+A new ATS or job board is a code adapter, not a configuration entry: one module, one fixture, one test and a few registry lines. This page follows `docs/SOURCES.md` ("Adding an adapter") and the adapters in `kestrel/ingest/adapters/`: the company-board kinds `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters`, `rippling`, `adp`, `paylocity` and `workable`, plus `jobspy` and the discovery-only `remoterocketship`. The `jobspy` adapter asks Indeed and Glassdoor by default (`DEFAULT_SITES` in `kestrel/ingest/adapters/jobspy.py`); Google Jobs returns nothing through the library and LinkedIn is refused. Related pages: [CLI reference](CLI-Reference), [REST API](REST-API), [MCP server](MCP-Server).
 
 Two of Kestrel's hard rules (`CLAUDE.md`) shape every adapter.
 
@@ -60,7 +60,9 @@ There is no `source_kind`, `source_id` or `posted_at` field. The runner already 
 
 ### Company boards found from job links
 
-You cannot search Greenhouse, Lever, Ashby, Workday or SmartRecruiters across companies, so Kestrel finds boards from the links in JobSpy results. `kestrel/ingest/board_discovery.py` reads each posting's `apply_url` and `url`, matches the host exactly (`board_from_url`), and adds a `Source` for each board it does not already have, with `origin="discovered"`, a 24 hour cadence, and the enabled state of the search that found it. A `grnh.se` short link is followed one hop, at most 20 per run. At most 40 found boards exist per track. A board already present in any state is never added again, so a company you turned off stays off. Found boards are read directly from then on, and dedup ranks that copy first.
+You cannot search Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Rippling, ADP Workforce Now, Paylocity or Workable across companies, so Kestrel finds boards from the links in JobSpy results. `kestrel/ingest/board_discovery.py` reads each posting's `apply_url` and `url`, matches the host exactly (`board_from_url`), and adds a `Source` for each board it does not already have, with `origin="discovered"`, a 24 hour cadence, and the enabled state of the search that found it. A `grnh.se` short link is followed one hop, at most 20 per run. At most 40 found boards exist per track. A board already present in any state is never added again, so a company you turned off stays off. Found boards are read directly from then on, and dedup ranks that copy first.
+
+The same function also receives the employer links of a discovery-only source. `remoterocketship` sets `discovery_only = True`, returns only each posting's employer `url`, and `run_source` passes those links to `kestrel/ingest/employer_links.py` instead of storing them. A recognized board link becomes a found board. Any other link is read once from the employer's public page for schema.org `JobPosting` data, with robots.txt checked.
 
 Roles from a found board go through a smart filter (`kestrel/ingest/smart_filter.py`). A role is kept when its level is unknown or at or above your floor and its field words overlap your target titles or at least two of your pursuits. The rest are stored and sent through Tier 0 as usual, but their first scoring task waits in a background lane. See [Task queue and concurrency](Task-Queue-and-Concurrency). Nothing is rejected.
 
@@ -336,6 +338,17 @@ uv run kestrel scan --source "Acme ATS example"
 ```
 
 The command prints `name [acmeats] -> status: counts`. A bad slug shows up as `partial` with the `AdapterError` text. See [CLI reference](CLI-Reference) for the other `scan` options.
+
+## Platform notes
+
+Per-platform quirks for the newer adapters. Each is recorded in the adapter's docstring.
+
+- Rippling (`rippling`, config `slug`): the list repeats a posting once per location with the same `uuid`, so the adapter merges rows by id. The title is `name` with stray spaces, and the description and date are only in the detail request.
+- ADP Workforce Now (`adp`, config `cid`, optional `cc_id` and `lang`): `$skip` is 1-based (1, 21, 41), and `$skip=0` returns a short page, so it is never sent. Pages cap at 20 whatever `$top` says. The host publishes no robots.txt (the path redirects to the sign-in page), so the adapter stays at 1 request a second. The payload names no employer, so `company_name` or the `cid` is used.
+- Paylocity (`paylocity`, config `board_id`): there is no usable JSON list. The adapter reads the JSON the careers page embeds as `window.pageData`, decoding one JSON value from that point rather than cutting it out with a regex. The body comes from each posting page's ld+json. Dates come from the list's `PublishedDate`, because the posting page's `datePosted` has a wrong UTC offset.
+- Workable (`workable`, config `slug`): the list is a POST to the careers API v3 (`/api/v3/accounts/{slug}/jobs`, body `{}`) and each posting's body is a GET on API v2 (`/api/v2/accounts/{slug}/jobs/{shortcode}`). Internal and unpublished results are skipped. Pagination is unverified: the captured board had `total` equal to the result count. The adapter follows a `nextPage` token if one appears and otherwise returns what it has with a logged warning. The `www.workable.com/j/` pages are disallowed by robots.txt and are never fetched.
+- Paycom has no adapter. Its robots.txt disallows the job list endpoint, and the career page is a shell that calls that list. Revisit only if Paycom publishes an allowed list or a feed.
+- RemoteRocketship (`remoterocketship`): the endpoint needs its trailing slash (`/api/openclaw/jobs/`; without it the server answers 308). The reply is read for each job's `url` only. The key comes from `.env` (`REMOTEROCKETSHIP_API_KEY`, or the name in `api_key_env`), never from the config.
 
 ## Payload traps already paid for
 
