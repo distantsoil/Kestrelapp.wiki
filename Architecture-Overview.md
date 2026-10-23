@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.6.5 (commit cffcb2d) on October 23, 2026.
 
 # Architecture overview
 
