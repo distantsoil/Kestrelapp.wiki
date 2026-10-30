@@ -16,6 +16,7 @@
 
 - [Adding a job board adapter](Adding-a-Job-Board-Adapter)
 - [Adding a signal source](Adding-a-Signal-Source)
+- [Adding a page](Adding-a-Page)
 - [Filter rules](Filter-Rules)
 
 **How it works**
@@ -32,6 +33,7 @@
 - [Packaging and releases](Packaging-and-Releases)
 - [Preflight and diagnostics](Preflight-and-Diagnostics)
 - [Security and privacy model](Security-and-Privacy-Model)
+- [Outbound calls](Outbound-Calls)
 - [Benchmarking](Benchmarking)
 
 [User guides on kestrelapp.co](https://kestrelapp.co/guides)

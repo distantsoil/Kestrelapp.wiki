@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Security and privacy model
 
@@ -7,44 +7,72 @@ This page covers what stays on the machine, what can leave, and what has to happ
 The short version:
 
 - Everything runs locally by default. Models run through Ollama on your machine, and embeddings run on Ollama or in-process.
-- Data leaves through a short list of paths. Most are off until you turn them on, and the two that send your own data to a hosted model each require an explicit step.
+- Data leaves through a short, written list of paths (the [outbound-call inventory](#the-outbound-call-inventory)). Most are off until you turn them on, and the two that send your own data to a hosted model each require an explicit step.
 - Kestrel never submits an application, sends an email or message, fills in a form, or acts on a third-party site for you. It drafts, recommends and hands over.
 - API keys live only in a `.env` file in the data folder.
 
 ## Hard rules behind the model
 
-Two rules in `CLAUDE.md` set the boundary. Rule 1: the system never acts externally on the operator's behalf, and code that transmits something to a third party for the user is out of scope. Rule 7: public data only, politely, with `robots.txt` respected, a descriptive User-Agent, rate limits, no scraping behind a login, and contact records limited to publicly listed business details.
+Two rules in `CLAUDE.md` set the boundary. Rule 1: the system never acts externally on the operator's behalf, and code that transmits something to a third party for the user is out of scope. Rule 7: public data only, politely, with `robots.txt` respected, a descriptive User-Agent, rate limits, no scraping behind a login, and contact records limited to publicly listed business details. In practice the `robots.txt` check is made per source, and several sources skip it; [The User-Agent and robots.txt](#the-user-agent-and-robotstxt) lists which, and why.
 
 ## What can leave the machine
 
-This is the complete list. Kestrel has no telemetry, analytics or crash-reporting code, and the web UI loads no remote scripts, styles or fonts (the only absolute URLs in the templates are links the user clicks).
+Kestrel has no account, telemetry, analytics or crash-reporting code. The web UI loads nothing from other sites: the fonts, htmx and Alpine ship with the app, and every page script talks only to Kestrel's own server on this computer. Everything that does leave is listed, by purpose and destination, in [`docs/OUTBOUND-CALLS.md`](https://github.com/distantsoil/Kestrelapp/blob/main/docs/OUTBOUND-CALLS.md), and the wiki page [Outbound calls](Outbound-Calls) summarizes it. This page does not repeat the list, because a second copy would drift. The groups are:
 
-| Path | When | What goes out |
+| Group | When | What goes out |
 |---|---|---|
-| Source fetches | Only for sources you enable. Shipped sources start disabled. | Requests to public job board and filing endpoints, with the `ingest.user_agent` string. No operator data in the request. |
-| Liveness checks | For shortlisted and applied roles, on a cadence of days. | A request for each role's own public URL. |
-| Company research | When you run research on an organization. | Requests to conventional company pages, SEC EDGAR for public companies, and an optional SearXNG instance if you configure `research.searx_url`. |
-| Update check | On by default, every 24 hours (`updates` in settings). | One GET of `https://kestrelapp.co/latest.json` with a fixed `Kestrel-Updater` User-Agent, plus an `If-None-Match` header once it holds an ETag. It downloads and installs nothing. |
+| Job sources and company boards | Only for sources that are on. Nothing searches until you turn a source on or press Start searching. | The search words, place and filters from your profile, or a company board's name. Some sources also send something of yours: USAJobs sends your own key and the email you entered, Adzuna sends your own app ID and key, RemoteRocketship sends your paid key, your target titles and your on-site metro names, SAM.gov sends your own key, and SEC EDGAR needs a contact email in the User-Agent. |
+| Pages you point at | Pasting a careers page, feed or posting; re-checking a saved role; company research. | A plain request for that page, or for the company's own site and SEC EDGAR. An address you supplied is refused unless every address it resolves to is public (`assert_public_url` in `kestrel/ingest/http.py`), so a link cannot make Kestrel read your own network. An optional SearXNG instance is used only if you set `research.searx_url`. |
+| Online models | Only after you choose an online model and approve what is sent. | What the approval screen lists, and your own key. Detailed below. |
+| Update check | On by default, every 24 hours (`updates` in settings). | One GET of `https://kestrelapp.co/latest.json` with a fixed `Kestrel-Updater` User-Agent, plus an `If-None-Match` header once it holds an ETag. It sends no ID, version or query string, and it downloads and installs nothing. |
+| Notifications | Only if you set an ntfy topic or a webhook URL. | The notification title and body. Confidential mode redacts the employer first. |
 | Model downloads | When you set up local models. | Kestrel asks your local Ollama to pull or build a model (`/api/pull`, `/api/create` in `kestrel/services/model_tasks.py`). The download itself is Ollama's. |
-| Hosted mode | Only after you accept a disclosure and turn it on. | Parts of your data to the provider you chose, with your own key. Detailed below. |
-| Tier 3 escalation | One opportunity at a time, after a preview and a confirmation. | The exact previewed payload. Detailed below. |
-| Optional notifications | Only if you set an ntfy topic or a webhook URL. | The notification title and body. Confidential mode redacts the employer first. |
 
-Local model traffic goes to Ollama on `127.0.0.1:11434`. Beyond your IP address, the User-Agent is the only thing about you that a source sees.
+Local model traffic goes to Ollama on `127.0.0.1:11434`. A source sees your IP address and the User-Agent, and, for the keyed sources above, the key or email that source requires.
 
-### The User-Agent
+### The outbound-call inventory
 
-Every source and research request carries `ingest.user_agent`. The shipped default holds a placeholder contact at `example.com`. SEC EDGAR blocks requests without a real contact, so the EDGAR sources refuse to run with the placeholder, and `kestrel doctor` warns until you set one (`_check_ingest_contact` in `kestrel/doctor.py`). That address is sent to the sites you scrape.
+`docs/OUTBOUND-CALLS.md` is the source for the website's page listing every call Kestrel makes, and it ends in a host index: one line per web address that appears in the shipped code, with its kind.
+
+| Kind | Meaning |
+|---|---|
+| `call` | Kestrel connects to it. |
+| `link` | It opens only when the person clicks. |
+| `local` | It stays on the computer or the person's own network. |
+| `reference` | Text only: a comment, a license, an example or an XML namespace. Never contacted. |
+| `build` | Used only when building the installer. |
+
+`{*}` stands for a part that comes from the person, a posting or a setting, so `{*}.recruitee.com` covers every Recruitee company board.
+
+`tests/test_outbound_inventory.py` keeps the file true, offline, by reading files only. It scans every file under `kestrel/` with one of the suffixes `.py`, `.js`, `.html`, `.css`, `.yml`, `.yaml`, `.json`, `.toml`, `.txt`, `.md`, `.webmanifest` or `.svg` for `http`, `https`, `ws` and `wss` addresses, and it normalizes each placeholder to `{*}`. It fails in two directions: an address in the code that is not in the host index, and a host in the index that the code no longer contains. It also fails on a kind outside the five above. A third test checks the scanner itself. The test cannot see a destination assembled at run time from separate parts, an address a person types, or the requests that a library such as JobSpy builds internally. Those are covered by the prose tables in the file, and keeping them accurate is a review job, not a test.
+
+When you add an address to the code, add its host to the index with its kind in the same change, and describe any new call in the tables above the index. A hidden call is exactly what the file exists to prevent.
+
+### The User-Agent and robots.txt
+
+Requests that go through `HttpClient` (`kestrel/ingest/http.py`) carry `ingest.user_agent` (the SEC source sends its own, below), are rate-limited per host, and check `robots.txt` only when the caller passes `check_robots=True` (the client's default is off) and `ingest.respect_robots` is on. The shipped default User-Agent is `Kestrel/1.0 (+https://kestrelapp.co)`, a link to the project and no contact address. SEC EDGAR blocks requests without a real contact, so an EDGAR source refuses to run, and EDGAR company research is skipped, without one. The generated SEC source gets its own `user_agent` of the form `Kestrel/1.0 (<your email>)` from the email on your profile (`kestrel/ingest/generated.py`). EDGAR research and `kestrel doctor` read `ingest.user_agent`, and the doctor warns until that holds a real contact address (`_check_ingest_contact` in `kestrel/doctor.py`). That address is sent to EDGAR.
+
+Some calls skip Kestrel's own User-Agent or its `robots.txt` check. Each is deliberate:
+
+- **Indeed and Glassdoor, through JobSpy.** The JobSpy library makes these requests with its own headers. It presents itself as a web browser, and as Indeed's phone app for Indeed. Kestrel's User-Agent is not on them, and `robots.txt` is not checked.
+- **Public job-board APIs.** The adapters for Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Rippling, ADP and Paylocity call documented public JSON endpoints and do not check `robots.txt`.
+- **Keyed APIs.** Adzuna, RemoteRocketship and SAM.gov are called with the person's own key and no `robots.txt` check. Adzuna's API terms allow a personal job search, and that skip is scoped to the one API call; Kestrel never reads Adzuna's website. RemoteRocketship's employer pages are read with the check on.
+- **SEC EDGAR.** EDGAR's own fair-access rules apply instead: a contact address in the User-Agent and at most 10 requests a second.
+- **RSS and Atom feeds the person adds.** Read without a `robots.txt` check. The address is fetched with `public_only=True`, so a feed cannot reach a private network.
+- **A Greenhouse short link.** A `grnh.se` link is followed one hop, with redirects off, to learn which board it points at. That one request does not check `robots.txt`, and Kestrel makes at most 20 of them a run.
+
+These reads are checked against `robots.txt` first, and a disallow stops the read: a careers page or job feed the person pastes, a role added by its address, the "still open" re-check of saved roles, a company's own site read for research, portfolio pages, and the Workable, Recruitee, Teamtailor, Personio, Breezy HR, Himalayas, We Work Remotely and USAJobs adapters. Because `check_robots` defaults to false, an adapter or reader that reads a page has to opt in. See [Adding a job board adapter](Adding-a-Job-Board-Adapter) for the per-platform notes.
 
 ### Hosted mode
 
 Hosted mode lets any tier run on a hosted model through your own API key. Off by default. It is only used when `llm.hosted_mode.enabled` is true and the disclosure has been acknowledged (`HostedMode.active` in `kestrel/config.py`).
 
-- **The disclosure is specific.** `HOSTED_TIER_SENDS` states what each tier sends. Tier 1: title, organization, location and the first 1,200 tokens of the description. Tier 2: the description slice, gathered organization context, your confirmed labels as examples and your full profile. Resume text goes only when you click Assess on the documents page.
+- **The disclosure is specific.** `HOSTED_TIER_SENDS` states what each tier sends. Tier 1: title, organization, location and the first 1,200 tokens of the description. Tier 2: the description slice, gathered organization context, your confirmed labels as examples and your full profile; resume text goes only when you click Assess on Profile, Documents or Suggest again on Profile. Tier 3 (cover letters, engagement outlines, research summaries, contact finding, negotiation prep): the opportunity, the research gathered on it and your profile. Document selection: your resume variant texts and the opportunity summary. Trigger: the public filing or feed item being classified. The separate `frontier` line covers a Tier 3 escalation of one opportunity.
 - **A changed disclosure voids the acknowledgement.** The accepted terms are stored with it. If a later version changes what is sent, `acknowledgement_current` is false and the client refuses every hosted send until you accept the new text.
 - **The client enforces it, not the UI.** `LLMClient.complete` in `kestrel/llm/client.py` raises `ExternalBackendError` for a backend marked `external` unless Hosted mode is active or the call is a confirmed Tier 3 escalation. The worker, MCP and any other path cannot reach a hosted model by accident.
 - **It is re-checked during a run.** Before a task that would reach an external backend, the worker re-reads Hosted mode. If you turned it off after the run began, the task falls back to the local model or is refused (`_task_settings` in `kestrel/pipeline/worker.py`).
 - **Embeddings are never hosted.** `LLMClient.embed` refuses an external backend unconditionally.
+- **Actions you start ask first.** Work that you start on a page, such as picking wordings on the Tailor page, importing, assessing or suggesting wordings for a resume, building stories, writing interview questions, rewriting the Analytics summary, or asking for a story or company research on a role, shows a panel before anything is sent: the provider, the model, what that step sends (the line of the disclosure you accepted) and what happens to a confidential employer. The page does not decide. The route re-checks that the posted confirmation names the model and destination configured now, that Hosted mode is active, and that Confidential mode has an employer chosen to hide, and otherwise answers "Nothing was sent" (`kestrel/services/online_consent.py`). Queued work you confirmed carries the destination you approved and is held, not sent, if the destination changes before it runs. The scheduled pipeline has no click to carry, so the accepted disclosure is its standing consent and the client enforces it call by call.
 
 ### Tier 3 escalation
 
@@ -100,9 +128,12 @@ A tester can download a diagnostics zip from the About page, or save it to the D
 | Version, platform, hardware, schema revision, run mode, row counts, the data folder path | `.env` and every key, secret or token value, under any name |
 | The saved doctor report | `profile.yml` |
 | Effective settings with secret values replaced by `<redacted>` | Document text, including your resume variants |
-| The last 2,000 lines of each log | Opportunity titles, descriptions, URLs and organization names |
+| The last 2,000 lines of each log | Posting descriptions and the model's prose about a role |
 | The last 20 quarantine rows, each raw response cut to 500 characters | Contacts, outreach drafts and interactions |
-| Installed package versions | The database file |
+| `roles.json`: the newest 500 roles by ID, with title, organization, location as posted and as read, remote type, stage, the rule that set it aside, the posting's site name and each scoring pass's scores and warning signs | The database file |
+| Installed package versions | Your notes |
+
+`roles.json` lets a tester name a role by the ID that shows under Show details on its Evaluation tab, so a reviewer can find what the filters and each scoring pass decided. It does carry job titles and organization names, and the site name is the host of the posting address, which can name the employer. They go through the same scrubber, so in Confidential mode your current employer is replaced, and if Confidential mode cannot be honored the titles, organizations and site names are withheld (`conservative` in `kestrel/services/diagnostics.py`).
 
 Every text member goes through one scrubber, `make_scrubber`. It masks every secret value Kestrel holds (longest first, including JSON-escaped forms), anything shaped like a bearer token or API key, and, in confidential mode, the current employer.
 
@@ -110,12 +141,13 @@ Every text member goes through one scrubber, `make_scrubber`. It masks every sec
 
 ## The local API
 
-The web app and REST API listen on loopback (`127.0.0.1`) by default. The desktop shell and `kestrel serve` bind the first free port from 8765 and record the port and pid in `runtime.json`, so a second launch can find the running instance. Because the port is predictable, three separate controls sit on the request path. They guard different things, and none replaces another (`kestrel/web/app.py`, `kestrel/web/auth.py`).
+The web app and REST API listen on loopback (`127.0.0.1`) by default. The desktop shell and `kestrel serve` bind the first free port from 8765 and record the port and pid in `runtime.json`, so a second launch can find the running instance. Because the port is predictable, four separate controls sit on the request path. They guard different things, and none replaces another (`kestrel/web/app.py`, `kestrel/web/auth.py`). [REST API](REST-API) gives the exact responses.
 
 | Control | Protects against | How |
 |---|---|---|
-| Host allowlist | A hostname that resolves to loopback reaching the app | Starlette's `TrustedHostMiddleware` accepts `127.0.0.1`, `localhost` and `[::1]` by default. |
+| Host allowlist | A hostname that resolves to loopback reaching the app | Starlette's `TrustedHostMiddleware` accepts `127.0.0.1`, `localhost` and `[::1]` by default. With LAN access on it accepts only the addresses this machine answers on, never any name, plus any exact tunnel hostname you list in `server.public_hostnames`. |
 | Cross-origin guard | A web page you have open driving the app | Unsafe methods carrying an `Origin` that is not the app's own get `403`. A short list of state-changing GETs also checks `Sec-Fetch-Site`. A request with neither header (curl, MCP, tests) is not browser-driven and passes. |
+| Extension key | Another installed browser extension that has a localhost permission | A request whose `Origin` is an extension scheme must carry the shared secret in `X-Kestrel-Key`, even on loopback. The scheme alone is not trusted. |
 | Shared secret | Unauthenticated non-loopback requests | Required of every non-loopback request, compared in constant time. With no secret generated, such a request gets `401`. Loopback, `/health` and `/auth` are exempt. |
 
 The cross-origin guard matters because the app can start real outbound scrapes, and a stray page triggering them would break hard rule 7. The shared secret is a single credential, not a login, and it is not sufficient to expose Kestrel to an untrusted network. Settings can rotate it, which revokes the old one at once. uvicorn runs with `access_log=False` so the secret stays out of logs, and with `proxy_headers=False` so a forwarded-for header cannot change how a peer address is classified (`kestrel/web/serve.py`).
@@ -128,7 +160,9 @@ There is no authentication on loopback. Any process on the same machine can call
 
 ## Rules for contributors
 
-- Route new outbound requests through `HttpClient` (`kestrel/ingest/http.py`) for the User-Agent, `robots.txt` and rate limits, and update the table above.
+- Route new outbound requests through `HttpClient` (`kestrel/ingest/http.py`) for the User-Agent and rate limits, and pass `check_robots=True` when the request reads a page so `robots.txt` is checked. A request that skips any of them needs a reason in a code comment and a plain sentence in `docs/OUTBOUND-CALLS.md`.
+- Put every new web address in the shipped code, including one in a template, a comment or an example, in the host index of `docs/OUTBOUND-CALLS.md` with its kind. `tests/test_outbound_inventory.py` fails until you do.
+- Pass `public_only=True` for any address a person supplies, so a link cannot reach a private network.
 - Anything that sends operator data to a third party needs a per-use confirmation showing the exact payload, and an audit row.
 - A new hosted-capable path must use `plan_hosted_send` and `encode_send` (`kestrel/pipeline/_shared.py`), so confidential mode redacts or refuses it.
 - Never log a key, an `/auth` query string or posting text. Keys are written with `write_secret` in `kestrel/llm/providers.py`.
@@ -136,6 +170,7 @@ There is no authentication on loopback. Any process on the same machine can call
 
 ## Related
 
+- [Outbound calls](Outbound-Calls) for the summary of everything Kestrel contacts.
 - [Task queue and concurrency](Task-Queue-and-Concurrency) for why no Tier 3 task exists.
 - [Database schema](Database-Schema) for `frontier_transmission` and the `setting` table.
 - [Packaging and releases](Packaging-and-Releases) for the update feed.

@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Preflight and diagnostics
 
@@ -39,11 +39,11 @@ The desktop launch never blocks, by design: the operator needs the app open to f
 6. **In-process embeddings**, when the embed tier uses the bundled CPU model. WARN when files are missing or the model id does not match.
 7. **Browser (PDF).** Which browser the render ladder will use. WARN, never FAIL, because everything except PDF output works without one. See [Document engine](Document-Engine).
 8. **OLLAMA_NUM_PARALLEL and OLLAMA_KEEP_ALIVE.** WARN when `OLLAMA_NUM_PARALLEL` is below the largest configured concurrency, or `OLLAMA_KEEP_ALIVE` is unset.
-9. **Ingest contact.** WARN when `ingest.user_agent` has no `@` or names `example.com`. Public sources such as SEC EDGAR require a real contact, so those sources refuse to run until it is set.
+9. **Ingest contact.** WARN when `ingest.user_agent` has no `@` or names `example.com`. The shipped default, `Kestrel/1.0 (+https://kestrelapp.co)`, links to the project and carries no contact address, so a fresh install warns until one is set. SEC EDGAR requires a real contact, so an EDGAR source refuses to run, and EDGAR company research is skipped, until one is present. The generated SEC source carries its own `user_agent` built from the profile email, which the doctor row does not read. See [Security and privacy model](Security-and-Privacy-Model).
 10. **Hosted mode, routing, keys and the Tier 3 frontier row.** Informational, or WARN for a tier that names an external backend while Hosted mode is off, a missing key, or an unacknowledged disclosure. Never blocking.
 11. **MCP port.** Blocking FAIL only when MCP is enabled and its port is already bound.
 12. **Database.** WARN when uninitialized or when the revision differs from the shipped migration head. A database written by a newer build says so.
-13. **ATS shapes** (full mode only). For each enabled ATS source, fetches one posting and checks for a title, a URL or external id, and a description. A missing field is a WARN naming it, since an upstream payload may have changed. These are live network calls to the boards you enabled.
+13. **ATS shapes** (full mode only). For each enabled source whose kind is in `_ATS_KINDS` (the thirteen company-board kinds from `greenhouse` to `breezy`), fetches one posting and checks for a title, a URL or external id, and a description. A missing field is a WARN naming it, since an upstream payload may have changed. These are live network calls to the boards you enabled.
 
 When no tier needs Ollama (a hosted-only setup), every Ollama row is reported as `INFO` instead, and nothing is probed (`_skip_ollama_checks`, `_skip_local_checks`). A hosted-only setup with a local embed tier still checks that embeddings can run.
 
@@ -118,16 +118,17 @@ The `CONTENTS` tuple in the module is the source of truth, and the About page an
 | Member | Content |
 |---|---|
 | `README.txt` | The contents list and the exclusions |
-| `summary.json` | Version, frozen or source run, Python and platform, detected hardware, active hardware profile, data folder path, schema revision, run mode, confidential mode flag, hosted mode state (backend names and models, key presence as a boolean, never values), row counts per table, Tier 0 set-asides by rule name, evaluations by model id, pursuits by status, and the last 5 runs and 10 scrapes |
+| `summary.json` | Version, frozen or source run, Python and platform, detected hardware, active hardware profile, data folder path, schema revision, run mode, confidential mode flag, hosted mode state (backend names and models, key presence as a boolean, never values), row counts per table, Tier 0 set-asides by rule name, evaluations by model id, pursuits by status, and the last 5 runs and 10 scrapes. Each scrape row carries its counts, including `dropped_outside_area` and `dropped_unrelated_title`, the roles dropped before storage (see [Filter rules](Filter-Rules)) |
 | `doctor.json` | The saved preflight report if one exists, otherwise the result of a fresh `doctor --quick` |
 | `settings.redacted.yml` | Effective settings with secret values replaced by `<redacted>`, plus the names (not values) of relevant environment variables |
 | `logs/` | The last 2,000 lines of each log file, scrubbed |
 | `quarantine.json` | The last 20 quarantine rows: tier, model, error, time, and the raw response cut to 500 characters |
+| `roles.json` | The newest 500 roles by ID (`ROLE_ROWS`): title, organization, location as posted and as read (country, state, city), remote type, stage, the reason it was set aside, the posting's site name, first-seen and posted dates, and each scoring pass (tier, model, prompt version, verdict, scores, the five dimension scores, warning-sign kinds). No posting text |
 | `packages.txt` | Installed Python packages and versions |
 
 ### What is never inside
 
-The `EXCLUDED` tuple: `.env` and every key or token value, `profile.yml`, document masters and variants, posting titles, descriptions, URLs and organization names, contacts and outreach drafts, and the database file itself.
+The `EXCLUDED` tuple: `.env` and every key or token value, `profile.yml`, document masters and variants, posting descriptions and URLs, contacts and outreach drafts, and the database file itself. `roles.json` is the one place that carries job titles and organization names, deliberately, so a tester can name a role by the ID shown on its Evaluation tab. It is scrubbed like every other text member. The site name is only the host of the posting address. When Confidential mode is on but the employer cannot be confirmed hidden, titles, organizations, site names and set-aside reasons in `roles.json`, and the excerpts in `quarantine.json`, are replaced with a "withheld" notice (`conservative=True`).
 
 Tier 0 set-asides are counted by rule id only. `tier0_rejects_by_rule()` reads the stored `blocker:<id>: <detail>` and keeps only the id, and only when it is a rule in the shipped default `filters.yml`. Any other id, which might embed an employer name in an operator-written rule, is reported as `custom`. See [Filter rules](Filter-Rules).
 
@@ -141,13 +142,15 @@ Every text member goes through one scrubber from `make_scrubber()`:
 
 Settings are redacted by key name: a string under a key containing `key`, `secret`, `token` or `password` becomes `<redacted>`. Numbers and booleans stay, so `max_tokens` remains readable, and `api_key_env` is kept because it names a variable and holds no secret.
 
-### The one member that can leak
+### The members that can leak
 
-`quarantine.json` is the exception. A quarantined model response can echo part of the posting it was given. It is cut to 500 characters and scrubbed, and the About page tells the tester they may delete that file from the zip before sending.
+`quarantine.json` is the exception for posting text. A quarantined model response can echo part of the posting it was given. It is cut to 500 characters and scrubbed, and the About page tells the tester they may delete that file from the zip before sending. `roles.json` names roles and employers but quotes no posting text.
 
 ### Reading a bundle
 
-Start with `doctor.json` for failing rows, then the `counts` in `summary.json` (for example a pile of `t0_reject` rows under one rule, or evaluations all on one unexpected model), then the tail of the newest log. If a stage keeps failing, `quarantine.json` shows which tier and model and what the raw reply looked like.
+Start with `doctor.json` for failing rows, then the `counts` in `summary.json` (for example a pile of `t0_reject` rows under one rule, or evaluations all on one unexpected model), then the tail of the newest log. If a stage keeps failing, `quarantine.json` shows which tier and model and what the raw reply looked like. When a tester names one role, find its ID in `roles.json` to see its location as parsed, which rule set it aside and what each scoring pass decided, without asking for the posting.
+
+The log also holds `page_change` lines, one per page change in the desktop window, written by `POST /api/diag/page` (see [REST API](REST-API)). They carry timings and the two in-app paths, and they are how a report of a flash between pages is checked against what the window measured: whether the cross-fade ran, how long the page took to arrive and to draw, and for an in-place change (`inplace`) the fetch and swap times (`fetch_ms`, `swap_ms`).
 
 ## Adding a check
 

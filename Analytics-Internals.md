@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Analytics internals
 
@@ -16,6 +16,7 @@ Hard rule 6 in `CLAUDE.md` says sample sizes are always stated and any number fr
 | `_MIN_N` | `kestrel/learning/outcomes.py` | A score band or a breakdown group with `n < 5` has `insufficient: true`. A suggested ghosting threshold is `None` below five responses. |
 | `_MIN_N` | `kestrel/analytics/models_history.py` | Agreement rate and mean score error are `None` below five labeled evaluations. |
 | `MIN_N` | `kestrel/analytics/today.py` | The honest line on Today is marked insufficient below five outcomes. |
+| `MIN_N`, `few()` | `kestrel/analytics/report.py` | The Analytics page: a rate over a base under five is dashed or labeled, whichever tile, table row or median it belongs to. `few()` is the one place that decides. |
 
 The pattern is the same everywhere. The rate becomes `None` or carries `insufficient: true`, and the count it rests on is still returned so the page can say "3 of 5 needed" instead of hiding the number. Templates must render the count beside the rate. Do not round, interpolate or substitute a default for a missing rate.
 
@@ -27,6 +28,19 @@ Two other thresholds are looser on purpose and are not instances of the rule:
 If you add a new rate, give it its own count field, return `None` under five, and add a test beside the existing ones.
 
 ## What is computed
+
+Two modules compute figures. `kestrel/analytics/report.py` builds what the Analytics page draws, for one track and one date range. `collect_metrics()` in `kestrel/analytics/metrics.py` builds the per-track metrics dict that the honest summary, the Today page's honest line and the MCP `get_analytics` tool read. They share the funnel's stage rank and the five-observation floor but not a query path, so a change to one figure usually needs a look at both.
+
+### The Analytics page report
+
+`build_report()` in `kestrel/analytics/report.py` returns plain dicts, with a base (`n` or `base`) beside every rate. The page has one range for everything on it: 30 days, 90 days (the default) or all time (`RANGES`, `normalize_range()`), and each tile also carries the previous period's count when there is one. Everything is counted from one shared cohort so the tiles, the bar, the funnel and the tables agree:
+
+- **Roles** (found, passed the rules, passed the quick check, fully read) are opportunities first seen in the range.
+- **Pursuits** (shortlisted onward) are pursuits dated in the range. A pursuit's date is when it was sent (`applied_at`), else when it was first shortlisted (its first status event), else its last activity, else when the role was first seen. The cohort is therefore the applications sent in the period and everything that has happened to them since.
+
+From that cohort it builds the tiles (a tile whose base is under five is dashed), where the applications stand now (offer, interviewing, waiting, turned down, no reply after 14 days, withdrawn, with consulting words on the consulting track), two funnel groups with their own scales (the role steps, then the pursuit steps), replies by fit score band, one table per grouping of where roles come from, reply timing and a waiting-age breakdown, and the weekly pace chart. Medians under five observations are `None`. `plain_summary()` builds the three code-written findings at the top of the page (Working, Not working and Worth changing) from the report's own counts, so there is an honest answer without a model. `period_facts()` hands the same range's counts to the P12 prompt, so the narrative names the same period the page shows. The page's exports (`/analytics/export/numbers.csv`, `applications.csv` and `summary.pdf`) are written through the desktop shell's Save dialog and send nothing anywhere.
+
+### The metrics dict
 
 `collect_metrics()` in `kestrel/analytics/metrics.py` assembles one JSON-able dict per track, with the sample size beside each figure. It returns the funnel, the score-versus-outcome analysis, four breakdowns, quality counters and time counters.
 
@@ -67,7 +81,7 @@ The same module also breaks response rates down by source, org size band, owners
 
 `kestrel/analytics/models_history.py` feeds the Models page (`kestrel/web/pages/models.py`). `model_summary()` groups evaluations by tier, model and prompt version and computes mean score, verdict counts, mean latency, mean tokens, and, where the operator has labeled the same opportunity, agreement rate and mean absolute score error. Agreement is the one quality signal the model does not report about itself. Cost is only known for hosted sends, from `frontier_transmission` rows. A local model shows "local" and a hosted send with no reported cost shows "unknown". Neither is ever shown as $0.00.
 
-`bench_summary()` in the same file reports the state of the gold sets that `kestrel bench` would use. The bench command persists nothing, so there is no stored result to show. See [Benchmarking](Benchmarking).
+`bench_summary()` in the same file reports the state of the gold sets that `kestrel bench` would use. The `kestrel bench` command itself persists nothing. The app's Model check, which queues a `bench` task that runs the same harness, does: each finished (step, model) result is written into the task payload so the task resumes after a restart, and the last 10 completed checks are kept in the setting `bench.checks` (`kestrel/bench/check.py`). Those stored checks are separate from `model_summary()`, which reads only evaluations and labels. See [Benchmarking](Benchmarking).
 
 ### Live progress
 
@@ -86,7 +100,7 @@ The same module also breaks response rates down by source, org size band, owners
 
 The P12 schema (`P12Analytics` in `kestrel/llm/schemas.py`) has `summary_md`, `headline_finding`, `one_thing_to_change`, `evidence_for_it`, `sample_size_warnings` and `insufficient_data`. The prompt tells the model to use only the supplied numbers, state the sample size for every claim, say plainly and first when the score does not discriminate, name exactly one thing to change, and say so when the data supports no conclusion. The prompt calls a sample under 10 "not yet meaningful", which is stricter than the five-observation floor in code.
 
-The Analytics page (`kestrel/web/pages/analytics.py`) never calls the model on load. It shows the code verdicts at once, and `POST /analytics/narrative` writes the narrative on request, so opening the page does not cost a billed call. The page has an outer `try/except` so a settings or database problem degrades to plain metrics plus a note instead of a 500. Under Hosted mode the summary call goes through `run_prompt_hosted()`, which redacts the confidential employer before anything is sent.
+The Analytics page (`kestrel/web/pages/analytics.py`) never calls the model on load. It shows the code verdicts at once, and `POST /analytics/narrative` (Rewrite summary) writes the narrative on request, so opening the page does not cost a billed call. When Tier 2 would run on an online model, the route first checks a confirmation from an ask-first dialog (`GET /analytics/narrative/online`) and sends nothing without it. The page has an outer `try/except` so a settings or database problem degrades to plain metrics plus a note instead of a 500. Under Hosted mode the summary call goes through `run_prompt_hosted()`, which redacts the confidential employer before anything is sent.
 
 The MCP server exposes the same data through a `get_analytics` tool (`kestrel/mcp/server.py`), returning the funnel and score-versus-outcome parts with their sample sizes.
 

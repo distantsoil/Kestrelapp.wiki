@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # MCP server
 
@@ -25,7 +25,7 @@ It prints `kestrel mcp serving SSE on 127.0.0.1:<port> (Ctrl+C to stop)`.
 
 ## Connect a client
 
-The server binds `127.0.0.1`. The SSE address is:
+The server binds `127.0.0.1` unless LAN access (`server.bind_all`) is on, in which case it binds all interfaces and `kestrel/mcp/server.py` requires the LAN shared secret (`X-Kestrel-Key`, from Settings, LAN) of every non-loopback peer. A local client on the same machine needs no key. With no secret generated, an off-machine client is refused. The SSE address is:
 
 ```text
 http://127.0.0.1:9110/sse
@@ -49,9 +49,9 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-`uv.lock` pins fastmcp 3.4.5.
+`pyproject.toml` requires `fastmcp>=3.4.10,<4`, and `uv.lock` pins 3.4.10.
 
-Two request-path guards protect the port against DNS rebinding (`kestrel/mcp/server.py`, `sse_app`). A request with an unexpected `Host` header is refused with 421, and a foreign `Origin` with 403. A client should send the address exactly as shown in Settings.
+Two request-path guards protect the port against DNS rebinding (`kestrel/mcp/server.py`, `sse_app`). A request with an unexpected `Host` header is refused with 421, and a foreign `Origin` with 403. With LAN access on, both allowlists are pinned to the addresses this machine answers on, never to any name. A client should send the address exactly as shown in Settings.
 
 ## Read tools
 
@@ -59,7 +59,7 @@ All read tools return JSON. A missing record returns `{"error": "not found"}` in
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `list_opportunities` | `track`, `stage`, `verdict`, `score_min` (all optional), `limit` (default 50, capped at 200) | List of summaries: `id`, `title`, `org`, `track`, `stage`, `verdict`, `score`, `ghost_score`, `liveness`, `url`. |
+| `list_opportunities` | `track`, `stage`, `verdict`, `score_min` (all optional), `limit` (default 50, capped at 200) | List of summaries: `id`, `title`, `org`, `track`, `stage`, `verdict`, `score`, `ghost_score`, `liveness`, `closed_reason`, `url`. |
 | `get_opportunity` | `opportunity_id` (required) | The summary plus `description_md`, and `dimensions`, `blocks` and `legitimacy` from the latest evaluation when one exists. |
 | `search_opportunities` | `query` (required), `track`, `limit` (default 10) | Semantic search results ranked by cosine similarity: `opportunity_id`, `title`, `org_name`, `track`, `score`, `verdict`, `eval_score`. |
 | `get_shortlist` | `track`, `limit` (default 50, capped at 200) | Items whose latest Tier 2 verdict is `apply` or `pursue`, ordered by score. Summaries as above. |
@@ -116,6 +116,6 @@ async with Client(build_mcp()) as c:
     rows = result.data
 ```
 
-## Not supported
+## The browser extension is not an MCP client
 
-The browser extension is not supported.
+The Chrome and Edge extension in the repository's `extension/` folder does not use this server. It calls the web API on the app's own port (`GET /health`, `POST /api/opportunities/ingest` and `POST /api/opportunities/lookup`) and carries the same LAN shared secret in `X-Kestrel-Key`. See [REST API](REST-API#browser-extension).

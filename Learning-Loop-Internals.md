@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Learning loop internals
 
@@ -17,6 +17,11 @@ All thresholds below are defaults in `Learning` in `kestrel/config.py` and `kest
 | `learning.reranker_max_mae` | 0.6 | Promotion gate |
 | `learning.reranker_uncertain_band` | 0.4 | Tier 1 fast path |
 | `learning.drift_threshold` | 0.8 | Drift demotion |
+| `learning.use_examples` | true | Switch: Tier 2 shows past ratings as examples |
+| `learning.tune_weights` | true | Switch: calibration proposals |
+| `learning.build_model` | true | Switch: reranker training and the Tier 1 fast path |
+
+The three switches are on Settings under Scoring and learning (`kestrel/web/pages/settings_learn.py`). A switch only lets the operator turn a stage off. Each stage still waits for its own label floor in the rows above. With `use_examples` off, `_gather_few_shot()` passes `select_few_shot()` a floor that is never reached, so Tier 2 runs zero-shot. With `tune_weights` off, `propose_calibration()` returns `None`. With `build_model` off, `train_reranker()` returns a not-trained result, `request_training()` queues nothing, and `try_reranker_tier1()` returns `None` so the LLM always decides Tier 1.
 
 ## Capture
 
@@ -45,7 +50,13 @@ consulting  engagement_fit, buyer_access, economics, delivery_feasibility, strat
 
 The proposal stores both weight sets and a cross-validated MAE for each. `_cv_mae()` uses five-fold CV (fewer folds when there are fewer than five samples), scoring the current weights as fixed and refitting the proposed weights inside each fold, on the same held-out folds. The result is a `Calibration` row with status `proposed`. Nothing is applied.
 
-`accept_calibration()` writes the weights as `setting` rows named `scoring.weights.<track>.<dimension>`, which is the highest-precedence configuration layer, and marks the proposal accepted. `reject_calibration()` marks it rejected. Both are the operator's explicit action. `kestrel calibrate` only proposes. The operator accepts or rejects on the Settings page (`POST /settings/calibration/{id}/{action}`, `kestrel/web/pages/settings.py`) or through the `/api/learning/calibration/...` routes in `kestrel/web/routes_learning.py`.
+`accept_calibration()` writes the weights as `setting` rows named `scoring.weights.<track>.<dimension>`, which is the highest-precedence configuration layer, and marks the proposal accepted. `reject_calibration()` marks it rejected. Both are the operator's explicit action. `kestrel calibrate` only proposes.
+
+Where proposals come from and where they are decided:
+
+- The Calibrate page shows a pending proposal as a tune-up card. `tune_proposal()` in `kestrel/web/calibrate_view.py` returns the pending one, or creates one only when none is pending and at least `min_labels_for_calibration` new ratings have arrived since the last decision, so viewing the page never piles up proposals.
+- The operator decides on that card (`POST /calibrate/tune/{cal_id}/accept` or `/reject`, `kestrel/web/routes_learning.py`), on the Settings page (`POST /settings/calibration/{id}/{action}`, `kestrel/web/pages/settings.py`), or through the `/api/learning/calibration/...` routes.
+- `undo_calibration()` takes back an accept or a reject (`POST /calibrate/tune-undo/{cal_id}`). The proposal waits again. For an accept, `accept_calibration()` first saved the weights it replaced in a `setting` row named `undo.pursuit.calibration.<id>`, and undo writes those back. It refuses, and changes nothing, if the live weights no longer equal the accepted ones or the saved row is gone.
 
 Post-processing in `kestrel/pipeline/scoring.py` applies the weights. The verdict is derived from the score and the thresholds (4.0 for apply or pursue, 3.0 for consider), not taken from the model. Blockers and a `reject` legitimacy status force `pass`, and a `suspect` status caps the displayed score at 3.5.
 
@@ -71,7 +82,15 @@ The reranker is a `HistGradientBoostingRegressor` (`kestrel/learning/reranker.py
 
 ### Training
 
-`train_reranker()` runs on demand from `kestrel train` or `POST /api/learning/train`. Nothing schedules it, and the Calibrate page shows promotion progress (`promotion_status()`) but has no train button. It:
+`train_reranker()` in `kestrel/learning/reranker.py` does the fit. It is reached three ways: `kestrel train`, `POST /api/learning/train` (both fit inline and return at once), and a durable task. `kestrel/learning/training.py` owns the task path:
+
+- A `train_reranker` task (`TASK_TYPE`) is inserted by `request_training()`. The Calibrate page's train button calls it (`POST /calibrate/train`), and the worker calls it automatically for each enabled track before it leases training work (`run_cycle()`, called from `_worker_loop` in `kestrel/web/app.py` while the worker is not paused).
+- `request_training()` queues nothing when `build_model` is off, when fewer than `min_labels_for_reranker` ratings exist, or when a task for that track is already pending or leased. A single `INSERT ... SELECT ... WHERE NOT EXISTS` makes concurrent clicks and the scheduler safe without a new table.
+- An automatic request has two more refusals. It does nothing while a promoted model is already active for the track. After a model exists or a task has run, it waits until there are `RETRY_RATINGS` (50) more ratings than the last attempt had.
+- `run_cycle()` leases the task on a 600 second lease with a 60 second heartbeat, fits locally (never a hosted model), stores the `TrainResult` in the task payload, and completes the lease. A crash after the result is saved but before completion does not refit. A failure releases the task for retry on the next cycle and ends the cycle, so one transient error cannot spend every attempt.
+- `state()` turns the latest task into the sentence the Calibrate page shows. The page also shows promotion progress (`promotion_status()`).
+
+The fit itself:
 
 1. Fits the PCA on all embeddings of the current embedding model for the track.
 2. Builds rows for every opportunity that has an embedding and a target: the operator's score where they judged it, else the Tier 2 holistic score where they did not override it.
@@ -128,7 +147,7 @@ The spec's fifth component, reranker prediction variance, is deliberately not im
 
 Fewer than five usable post-training labels returns an "insufficient" result and never demotes. Labels the model trained on are excluded, otherwise right after promotion the window would be mostly rows the model fits by construction.
 
-The worker calls it from `kestrel/web/app.py` after any cycle that completed Tier 1 work, and otherwise at most once every 900 seconds (`_DRIFT_INTERVAL_S`).
+The worker calls it from `_worker_loop` in `kestrel/web/app.py` after any cycle that completed Tier 1 work, and otherwise at most once every 900 seconds (`_DRIFT_INTERVAL_S`).
 
 ## When to trust a score
 

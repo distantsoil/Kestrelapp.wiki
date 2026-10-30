@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # REST API
 
@@ -8,7 +8,7 @@ No endpoint submits an application, sends an email or message, or posts anywhere
 
 ## What the server exposes
 
-The server has 25 JSON endpoints (`/health` and 24 under `/api`), documented below. Every other route returns HTML for the app's own pages and HTMX fragments and is not a stable API.
+The server has 26 JSON endpoints (`/health` and 25 under `/api`), documented below. Every other route returns HTML for the app's own pages and HTMX fragments and is not a stable API.
 
 The JSON endpoints live in three files: `kestrel/web/routes_api.py`, `kestrel/web/routes_control.py` and `kestrel/web/routes_learning.py`. The HTML routes are in `kestrel/web/routes_pages.py` and `kestrel/web/pages/*.py`.
 
@@ -16,7 +16,7 @@ FastAPI's generated documentation is on: `/docs` (Swagger UI), `/redoc` and `/op
 
 ## Base URL and starting the server
 
-The desktop app and `kestrel serve` run this server on `127.0.0.1`. It takes the first free port from 8765 to 8774 and falls back to an OS-assigned port if all ten are taken (`kestrel/web/serve.py`, `PORT_LADDER`). The chosen port is written to `runtime.json` in the data folder:
+The desktop app and `kestrel serve` run this server on `127.0.0.1`, or on all interfaces when LAN access (`server.bind_all`) is on. It takes the first free port from 8765 to 8774 and falls back to an OS-assigned port if all ten are taken (`kestrel/web/serve.py`, `PORT_LADDER`). The chosen port is written to `runtime.json` in the data folder:
 
 ```json
 {"port": 8765, "pid": 12345}
@@ -27,18 +27,20 @@ uv run kestrel serve --no-open
 curl http://127.0.0.1:8765/health
 ```
 
-`GET /health` returns `{"status":"ok","service":"kestrel","version":"0.5.0"}`. Use it as the readiness check.
+`GET /health` returns `{"status":"ok","service":"kestrel","version":"0.7.0"}`, with the version of the build you run. Use it as the readiness check. It needs no key and exposes only those three fields. The `service` field is the identity marker that the browser extension checks before it sends anything to a port.
 
 ## Access control
 
-There are no accounts, tokens or API keys for a local caller. The server applies two controls for local callers (`kestrel/web/app.py`):
+There are no accounts and no API keys for a script on the same machine. Four controls apply to requests, all in `kestrel/web/app.py` and `kestrel/web/auth.py`:
 
 | Control | Effect |
 |---|---|
-| Host check (`TrustedHostMiddleware`) | A request whose `Host` header is not `127.0.0.1`, `localhost` or `[::1]` gets `400 Invalid host header`. This blocks DNS rebinding. |
-| Cross-origin guard | A state-changing request (any method except GET, HEAD and OPTIONS) that carries an `Origin` header from another site gets `403 {"detail":"cross-origin request refused"}`. A request with no `Origin` and no `Sec-Fetch-Site` header, such as `curl` or a script, is treated as non-browser and let through. |
+| Host check (`TrustedHostMiddleware`) | A request whose `Host` header is not `127.0.0.1`, `localhost` or `[::1]` gets `400 Invalid host header`. This blocks DNS rebinding. When LAN access is on (`server.bind_all`), the allowed names become the addresses this machine answers on, never any name. A tunnel hostname listed in `server.public_hostnames` is also allowed. |
+| Cross-origin guard | A state-changing request (any method except GET, HEAD and OPTIONS, plus the state-changing GET `/renders/new`) that carries an `Origin` header from another site gets `403 {"detail":"cross-origin request refused"}`. A request with no `Origin` and no `Sec-Fetch-Site` header, such as `curl` or a script, is treated as non-browser and let through. |
+| Extension key | A request whose `Origin` is a browser-extension scheme (`chrome-extension`, `moz-extension`, `safari-web-extension`) must carry the shared secret in an `X-Kestrel-Key` header, even on loopback. It gets `403` with an explanation when Kestrel has no secret yet or the header is missing or wrong. The scheme alone is not trusted, because it would trust every installed extension that has a localhost permission. |
+| LAN shared key | A request from a non-loopback address must carry the same secret, as the `X-Kestrel-Key` header or the `kestrel_key` cookie that `GET /auth?key=...` sets, or it gets `401`. It fails closed: with no secret generated, every off-machine request is refused. `/health` and `/auth` are exempt. Loopback callers are exempt. |
 
-Scripts on the same machine therefore need nothing extra. A script that sets its own `Origin` header to a non-loopback site will be refused.
+The secret is generated and rotated under Settings, LAN. Scripts on the same machine therefore need nothing extra. A script that sets its own `Origin` header to a non-loopback site will be refused, and one that sends an extension `Origin` must also send the key.
 
 ## Conventions
 
@@ -124,6 +126,16 @@ curl -X POST http://127.0.0.1:8765/api/opportunities/ingest \
   -d '{"url":"https://example.com/j/1","text":"Head of IT\nLead IT.","org_name":"Example Co"}'
 ```
 
+### `POST /api/opportunities/lookup`
+
+Ask which URLs Kestrel already knows. This backs the browser extension's seen-badge, which calls it as a board's page changes, so it is one query however many URLs you send.
+
+| Body field | Meaning |
+|---|---|
+| `urls` | A list of posting URLs. |
+
+The response is an object keyed by each known URL, with `{"id", "score", "verdict", "stage", "ghost_score"}` as the value. `score` and `verdict` are null until the item has been scored, and a URL Kestrel does not know is simply absent. An invalid JSON body returns `400 {"error":"invalid JSON body"}`. It reads only the database.
+
 ### `POST /api/opportunities/{opp_id}/override`
 
 Record your own verdict on an item. This writes a label that the learning loop trains on. It does not change anything outside Kestrel.
@@ -150,7 +162,7 @@ curl -X POST http://127.0.0.1:8765/api/opportunities/1/override \
 |---|---|
 | `GET /api/runs` | Run history: `{"runs":[{id, name, track, status, started_at, finished_at, counts}]}`. |
 | `GET /api/runs/active` | Live pipeline activity: `{"tasks": {<type>: {<status>: n}}, "latest_run", "quarantined"}`. Task types are `t1`, `t2`, `embed` and `scrape`. |
-| `GET /api/status` | One payload for the tray and the sidebar: `version`, `paused`, `mode`, `pending_mode`, `loaded_model`, `activity`, `worker`, `model`, `scan`, `scan_state`, `hosted` and `counts`. |
+| `GET /api/status` | One payload for the tray and the sidebar: `version`, `paused`, `mode`, `settings_mode`, `pending_mode`, `next_run`, `loaded_model`, `activity`, `worker`, `model`, `scan`, `scan_state`, `hosted`, `balance`, `credit` and `counts`. `balance` is the sidebar's balance line (`kind`, `label`, `state`) or null, and `credit` is a list of out-of-credit notices for any online provider currently on hold. |
 | `POST /api/run/now` | Queue the next worker cycle in `mode` (`local` or `hosted`, passed as a query parameter, default the saved mode). One-shot. Returns `{"queued": true, "mode": ...}`. An unknown mode or an unconfigured hosted mode is 400 with a `reason`. A race with the worker loop is 409. |
 | `POST /api/worker/pause` | Pause the worker. Returns `{"paused": true}`. |
 | `POST /api/worker/resume` | Resume the worker. Returns `{"paused": false}`. |
@@ -163,6 +175,14 @@ curl -X POST http://127.0.0.1:8765/api/scan/now
 curl http://127.0.0.1:8765/api/runs/active
 ```
 
+## Page-change recorder
+
+| Method and path | Purpose |
+|---|---|
+| `POST /api/diag/page` | Records how a page change in the desktop window went, as a `page_change` line in Kestrel's own log, so the diagnostics file carries it. Returns `{"ok": true}`. |
+
+The body holds the two in-app paths (`to`, `came_from`) and numbers only: `vt` (whether the cross-fade ran), `ttfb_ms`, `reveal_ms`, `hidden`, what the page being left saw (`out_vt`, `out_anims`, `out_htmx`, `out_busy_ms`), and for an in-place page change (`inplace`) how long the page took to arrive (`fetch_ms`) and to swap (`swap_ms`). Values are clamped before they are logged. Nothing about roles or the person is in it, and it never leaves the computer. The app's own pages call it; it is not meant for scripts.
+
 ## Learning loop
 
 These endpoints read the track from `?track=` or the track cookie. They back the Calibrate page.
@@ -171,10 +191,10 @@ These endpoints read the track from `?track=` or the track cookie. They back the
 |---|---|
 | `GET /api/learning/queue` | The ten most uncertain items to label: `{"track", "items":[{opportunity_id, title, score, weighted, verdict, uncertainty, components}]}`. |
 | `POST /api/learning/label` | Record a label. Body: `opportunity_id` (required), `score`, `verdict`, `rationale`, `track` (default `employment`), `source` (default `active_learning`). Returns `{"ok": true, "label_id": n}`. 400 without an id, 404 for an unknown opportunity. |
-| `POST /api/learning/calibration/propose` | Compute a weight proposal. Returns `{"proposed": false, "reason": "insufficient labeled examples"}` when there is too little data, otherwise the proposal with `id`, `n_samples`, `previous_weights`, `proposed_weights`, `cv_mae_previous` and `cv_mae_proposed`. |
+| `POST /api/learning/calibration/propose` | Compute a weight proposal. Returns `{"proposed": false, "reason": "insufficient labeled examples"}` when there is too little data (or when tuning to the person's taste is switched off in Settings), otherwise the proposal with `id`, `n_samples`, `previous_weights`, `proposed_weights`, `cv_mae_previous` and `cv_mae_proposed`. |
 | `POST /api/learning/calibration/{cal_id}/accept` | Apply a proposal. `{"accepted": true}`, or 404 `{"accepted": false}`. |
 | `POST /api/learning/calibration/{cal_id}/reject` | Reject a proposal. `{"rejected": true}`, or 404. |
-| `POST /api/learning/train` | Train the reranker for the track. Returns `track`, `n_labeled`, `promoted`, `criteria`, `metrics`, `reason`. |
+| `POST /api/learning/train` | Train the reranker for the track now, inside the request. Returns `track`, `n_labeled`, `promoted`, `criteria`, `metrics`, `reason`. The Calibrate page's button does not call this: it queues a durable `train_reranker` task instead (see [Learning loop internals](Learning-Loop-Internals)). |
 | `GET /api/learning/reranker` | `{"active": false}`, or `{"active": true, "version", "n_samples", "metrics", "sklearn_version"}`. |
 | `GET /api/learning/outcomes` | Outcome analysis by score band, with sample sizes. Bands with fewer than five observations are marked `"insufficient": true`. |
 
@@ -192,9 +212,11 @@ These exist for the tray and the desktop window. Headless `kestrel serve` has no
 
 The remaining routes render the app's own pages and HTMX fragments under prefixes such as `/settings`, `/documents`, `/opportunities`, `/pursuits` and `/sources`. They return HTML, change between releases and are not an API. Routers are listed in `_PAGE_MODULES` in `kestrel/web/app.py`. Three routes under `/api/documents/import` (`/read`, the bare path and `/accept`) return HTML for the resume import dialog. To import a resume from a script, use `kestrel doc import` ([CLI reference](CLI-Reference)).
 
-## Not supported
+## Browser extension
 
-The browser extension is not supported.
+The repository ships a Chrome and Edge extension in `extension/` (Manifest V3, "Kestrel Capture", its own version 0.1.0, with its own `README.md`). It is a client of three routes on this page: `GET /health` to confirm that a port is Kestrel, `POST /api/opportunities/ingest` for the toolbar and right-click capture, and `POST /api/opportunities/lookup` for the seen-badge on a short list of job boards. It reads the page the person is already viewing and never crawls.
+
+What the server requires of it follows from the access controls above. Its `Origin` is an extension scheme, so every state-changing request must carry the shared secret from Settings, LAN as `X-Kestrel-Key`. The extension probes ports 8765 to 8774, the same ladder as `PORT_LADDER`, and sends page content only to a port whose `/health` says `"service":"kestrel"`. Nothing in `packaging/` or the release workflow builds or publishes the extension, so it is loaded unpacked from a checkout. The server side is covered by `tests/test_serve_discovery.py` and `tests/test_lan_auth.py`. The extension's own JavaScript has no automated tests in the repository.
 
 ## Testing against the API
 

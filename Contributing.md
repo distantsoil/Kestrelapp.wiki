@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Contributing
 
@@ -8,7 +8,7 @@ The source is public under the PolyForm Noncommercial License 1.0.0 (`LICENSE.md
 
 ## Dev setup
 
-Kestrel needs Python 3.12 exactly (`requires-python = ">=3.12,<3.13"` in `pyproject.toml`) and [uv](https://docs.astral.sh/uv/). CI installs the interpreter with `uv python install 3.12` and then runs `uv sync --extra dev` (`.github/workflows/ci.yml`). The `dev` extra adds `ruff`, `pytest`, `pytest-asyncio`, `respx` and `pyinstaller`.
+Kestrel needs Python 3.12 exactly (`requires-python = ">=3.12,<3.13"` in `pyproject.toml`) and [uv](https://docs.astral.sh/uv/). CI installs the interpreter with `uv python install 3.12` and then runs `uv sync --extra dev` (`.github/workflows/ci.yml`). The `dev` extra adds `ruff`, `pytest`, `pytest-asyncio`, `pytest-xdist`, `respx` and `pyinstaller`.
 
 ```bash
 git clone https://github.com/distantsoil/Kestrelapp && cd Kestrelapp
@@ -55,13 +55,14 @@ One script runs what CI runs (`scripts/check.py`). Run it before every push.
 ```bash
 uv run --extra dev python scripts/check.py           # lint plus the full suite
 uv run --extra dev python scripts/check.py --quick   # lint plus the packaging and notices tests
+uv run --extra dev python scripts/check.py --workers 0   # the same suite, serially
 ```
 
 The script does this, in order, and stops at the first failure:
 
 1. `ruff check .`
-2. `pytest -q -rs -p no:cacheprovider` with `KESTREL_HEADLESS=1` set, which is the same environment CI uses. The full suite includes the workflow, installer-script and third-party-notice guards (`tests/test_packaging.py` and `tests/test_notices.py`).
-3. A skip report. If browser tests were skipped, it warns that the UI and PDF gates did not run.
+2. `pytest -q -rs -p no:cacheprovider -n <workers> --dist worksteal --max-worker-restart 0` with `KESTREL_HEADLESS=1` set, which is the same environment CI uses. The suite runs in parallel with pytest-xdist. `<workers>` is `--workers N`, else `KESTREL_TEST_WORKERS`, else half the CPUs capped at 8 with a minimum of 1, and `--workers 0` runs serially. The full suite includes the workflow, installer-script, third-party-notice and outbound-call guards (`tests/test_packaging.py`, `tests/test_notices.py` and `tests/test_outbound_inventory.py`).
+3. A skip report. If browser tests were skipped because no browser was found, it warns that the UI and PDF gates did not run. The opt-in UI tests, gated by `KESTREL_LIVE_BROWSER=1`, are listed in the report but not warned about.
 
 It ends with "Ready to push." when everything passed. `--quick` is for iterating and only runs `tests/test_packaging.py` and `tests/test_notices.py` after lint. The script runs `ruff check` only; it does not run `ruff format`. The ruff settings are in `pyproject.toml`: line length 100, target Python 3.12, rule groups `E`, `F`, `I`, `UP`, `B` and `W`.
 
@@ -72,6 +73,8 @@ git config core.hooksPath .githooks
 ```
 
 The hook is `.githooks/pre-push`. `git push --no-verify` skips it, and the hook's own comment reserves that for emergencies.
+
+`check.py` does not run the UI tests that need a real browser. If you changed a template, a stylesheet or a page script, also run that page's tests with `KESTREL_LIVE_BROWSER=1`, and the whole `tests/test_*_browser.py` set when the change touches the shell or anything every page loads. [Testing](Testing) lists the gates in order.
 
 ## Tests and fixtures
 
@@ -90,7 +93,9 @@ Conventions the suite relies on:
 - Fake the model, not the pipeline. `tests/pipeline_fakes.py` is a deterministic fake LLM that returns schema-valid or deliberately invalid JSON depending on a marker such as `[KILL]` or `[QUAR1]` in the opportunity text.
 - Do not read the clock at import time in a test module. `tests/test_test_hygiene.py` fails if you do.
 - An unhandled exception in a background thread fails the test (`filterwarnings` in `pyproject.toml`).
-- Tests that need a real browser skip themselves when none is found. `scripts/check.py` prints every skip reason, and `KESTREL_LIVE_BROWSER=1` enables a test that launches a real one (`tests/test_platform.py`).
+- Tests that need a real browser skip themselves when none is found. `scripts/check.py` prints every skip reason. The UI tests that drive a page (`tests/test_*_browser.py` and a few others) run only with `KESTREL_LIVE_BROWSER=1`. Use the helpers in `tests/browser.py` (launch, `wait_for_layout`, the page leak test) rather than launching Playwright yourself.
+- A new page script starts nothing at top level and passes the page leak test. See [Adding a page](Adding-a-Page).
+- A new web address in the shipped code goes in the host index of `docs/OUTBOUND-CALLS.md` in the same change, or `tests/test_outbound_inventory.py` fails.
 
 A typical adapter test, trimmed from `tests/test_greenhouse_adapter.py`:
 
@@ -117,6 +122,9 @@ Some tests exist to protect a rule rather than a feature. Do not delete or loose
 | `tests/test_docselect.py` | A hallucinated variant key is rejected, not substituted. |
 | `tests/test_prompt_budgets.py` | Every rendered prompt fits its `num_ctx` with room for output. |
 | `tests/test_packaging.py` | The PyInstaller spec, installer scripts and both workflows. |
+| `tests/test_outbound_inventory.py` | Every web address in the shipped code is listed in `docs/OUTBOUND-CALLS.md` with its kind, and nothing listed is gone from the code. |
+| `tests/test_static_cache.py` | No template links a static file without its build version, so each build's files can be cached for good. |
+| `tests/test_about_sources.py` | Every registered source kind is in the catalog and `docs/SOURCES.md`, with an example config the Sources page accepts. |
 
 If you change a prompt, regenerate the budget tables with `uv run pytest -q -s -p no:cacheprovider tests/test_prompt_budgets.py -k table` and update [docs/PROMPT_BUDGETS.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/PROMPT_BUDGETS.md).
 
@@ -128,7 +136,7 @@ If you change a prompt, regenerate the budget tables with `uv run pytest -q -s -
 - If a check cannot pass in your environment (no GPU, no Ollama, no Edge), say exactly which command to run locally and mark the item `BLOCKED` in the description, noting that it requires a local run. Do not claim a gate passed that you could not run.
 - Windows-only behavior is the one thing only the Windows CI job can prove. Say so in the pull request.
 - User-visible changes belong in `CHANGELOG.md`, which has an `[Unreleased]` section at the top. Entries are plain and written for the person using the app: no pull request numbers, commit hashes, branch names or repository paths (`docs/RELEASING.md`).
-- Generated prose and UI copy use American English and no em dashes. UI colors come from the theme tokens in `kestrel/web/static/css/kestrel.css`; do not hardcode a color (`CLAUDE.md`, "Output style").
+- Generated prose and UI copy use American English and no em dashes. UI colors come from the theme tokens in `kestrel/web/static/css/tokens.css` (`kestrel.css` is the legacy stylesheet that `base.html` loads first, and a converted page can replace it); do not hardcode a color (`CLAUDE.md`, "Output style").
 
 ## CI cost rules
 
@@ -148,13 +156,13 @@ CI itself runs `uv sync --extra dev`, `uv run ruff check .`, on Windows a compil
 
 These come from `CLAUDE.md`. Breaking one makes the system harmful rather than merely imperfect. Where a rule has a clear home in the code, it is listed.
 
-1. Kestrel never acts on your behalf. It does not submit applications, send email or messages, click apply, or automate a social platform. It drafts and hands over. Data leaves the machine only through an `external: true` backend, which `LLMClient.complete` refuses unless you confirmed a Tier 3 preview or acknowledged Hosted mode (`kestrel/llm/client.py`).
+1. Kestrel never acts on your behalf. It does not submit applications, send email or messages, click apply, or automate a social platform. It drafts and hands over. Your data reaches an online model only through an `external: true` backend, which `LLMClient.complete` refuses unless you confirmed a Tier 3 preview or acknowledged Hosted mode (`kestrel/llm/client.py`). Every other thing Kestrel contacts is listed in `docs/OUTBOUND-CALLS.md` ([Security and privacy model](Security-and-Privacy-Model)).
 2. The model selects; it never invents. Every line in a PDF is the operator's own text from `doc_variant.text`. The selection schema lists the real variant keys per slot, and a bad key is a validation failure that is flagged, never silently replaced (`kestrel/llm/docselect.py`, `kestrel/docs/select.py`, `kestrel/docs/catalog.py`).
 3. Structured output or failure. Every model call is schema-validated, gets one repair attempt, and is then quarantined with the raw response. Never parse model output with a regular expression, and never let a parse failure crash a run (`kestrel/llm/guard.py`).
 4. Uncertainty escalates and never rejects. A low-confidence Tier 1 result becomes `keep`, a quarantined Tier 1 item moves to Tier 2, and an ambiguous title passes Tier 0 (`kestrel/pipeline/tier1.py`, `kestrel/pipeline/tier0.py`).
 5. Resumability is required. Every unit of work is a `task` row, and killing the process at any moment must be safe. Do not keep important state only in memory (`kestrel/queue/queue.py`).
 6. State sample sizes. A number from fewer than five observations is labeled insufficient, not shown as solid (`kestrel/intelligence/comp.py`).
-7. Public data only, politely. Respect `robots.txt`, send a descriptive User-Agent (SEC EDGAR requires one with a contact address), rate-limit every source, and never scrape behind a login (`kestrel/ingest/http.py`). LinkedIn is not searched: a JobSpy source that names it is refused at config load (`kestrel/ingest/adapters/jobspy.py`).
+7. Public data only, politely. Check `robots.txt` before reading any web page, send a descriptive User-Agent (SEC EDGAR requires one with a contact address), rate-limit every source, and never scrape behind a login (`kestrel/ingest/http.py`). Some calls skip the `robots.txt` check or Kestrel's own User-Agent by design, including JobSpy's requests to Indeed and Glassdoor, the public job-board APIs, the keyed APIs, SEC EDGAR and RSS feeds. They are listed in [Security and privacy model](Security-and-Privacy-Model#the-user-agent-and-robotstxt). A request that skips either needs a reason in a code comment and a plain sentence in `docs/OUTBOUND-CALLS.md`. LinkedIn is not searched: a JobSpy source that names it is refused at config load (`kestrel/ingest/adapters/jobspy.py`).
 
 Privacy rules that follow from these:
 

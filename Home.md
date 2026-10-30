@@ -2,7 +2,7 @@
 
 These pages are for people who want to build, extend or contribute to Kestrel. If you want to use the app, start at [kestrelapp.co/guides](https://kestrelapp.co/guides) and [kestrelapp.co/docs](https://kestrelapp.co/docs) instead.
 
-Each page says which commit it was checked against. The code is the source of truth: if a page and the code disagree, trust the code and open an issue.
+Each page says which version it was checked against. The code is the source of truth: if a page and the code disagree, trust the code and open an issue.
 
 ## Pages
 
@@ -12,7 +12,7 @@ Each page says which commit it was checked against. The code is the source of tr
 |---|---|
 | [Architecture overview](Architecture-Overview) | The main modules and how a job moves from ingestion to scoring, documents and tracking |
 | [Contributing](Contributing) | Dev setup, running the checks, commit style and the hard rules |
-| [Testing](Testing) | Test layout, fixtures from real payloads, and running the checks |
+| [Testing](Testing) | Test layout, fixtures from real payloads, the gates in order, the browser tests and the outbound-call guard |
 
 ### Interfaces
 
@@ -28,7 +28,8 @@ Each page says which commit it was checked against. The code is the source of tr
 |---|---|
 | [Adding a job board adapter](Adding-a-Job-Board-Adapter) | Writing and testing a new job source |
 | [Adding a signal source](Adding-a-Signal-Source) | Consulting and filing-based signal sources |
-| [Filter rules](Filter-Rules) | The first-pass rules file and its safe helpers |
+| [Adding a page](Adding-a-Page) | The page lifecycle, in-place page changes and the leak test every page passes |
+| [Filter rules](Filter-Rules) | The drop before storage, the first-pass rules file and its safe helpers |
 
 ### How it works
 
@@ -48,10 +49,11 @@ Each page says which commit it was checked against. The code is the source of tr
 | [Packaging and releases](Packaging-and-Releases) | Installers per system and the release job |
 | [Preflight and diagnostics](Preflight-and-Diagnostics) | The startup checks and what a diagnostics file holds |
 | [Security and privacy model](Security-and-Privacy-Model) | What stays local, what can leave, and how secrets are kept |
+| [Outbound calls](Outbound-Calls) | Every address Kestrel contacts, and the test that keeps that list true |
 | [Benchmarking](Benchmarking) | The gold set and the bench command |
 
 ## Ground rules
 
 Kestrel never submits an application, sends an email or message, or acts on a third-party site for the user. It drafts and hands over. Any change that would send something on the user's behalf is out of scope.
 
-More reference material lives in the repo: [docs/DEVELOPERS.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/DEVELOPERS.md), [docs/SOURCES.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/SOURCES.md), [docs/PROMPT_BUDGETS.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/PROMPT_BUDGETS.md) and [docs/RELEASING.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/RELEASING.md).
+More reference material lives in the repo: [docs/DEVELOPERS.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/DEVELOPERS.md), [docs/SOURCES.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/SOURCES.md), [docs/PROMPT_BUDGETS.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/PROMPT_BUDGETS.md), [docs/OUTBOUND-CALLS.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/OUTBOUND-CALLS.md) and [docs/RELEASING.md](https://github.com/distantsoil/Kestrelapp/blob/main/docs/RELEASING.md).

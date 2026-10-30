@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Document engine
 
@@ -39,7 +39,7 @@ A render configuration is a plain dict, and `default_config()` in `kestrel/docs/
 }
 ```
 
-The keys above are examples; real slot and summary keys come from the master. The defaults are the first layout, the first summary, each slot's `default_variant_key` (or its first variant), and each skill group's `default_visible`. The renderer also reads optional keys: `hide_summary`, `hide_skills`, `font`, `header_align` and `accent`. The value `"hide"` in a slot drops that bullet from the render. Hiding never deletes the operator's text.
+The keys above are examples; real slot and summary keys come from the master. The defaults are the first layout, the first summary, each slot's `default_variant_key` (or its first variant), and each skill group's `default_visible`. The renderer also reads optional keys: `hide_summary`, `hide_skills`, `font`, `header_align`, `accent`, `size` and `margins`. The value `"hide"` in a slot drops that bullet from the render. Hiding never deletes the operator's text.
 
 `resolve()` turns a configuration and a catalog into a `RenderDoc` of ordered blocks. It applies, in order: confidential-mode redaction, per-slot choice, `max_roles_shown`, and the layout's `section_order`. If a configured key does not exist, `resolve()` falls back to the slot default but records the miss in `RenderDoc.unresolved`, so a page can name it. The fallback is never silent: `render_document()` sets `defaults_used` whenever `unresolved` is non-empty.
 
@@ -54,15 +54,22 @@ The safety comes from two layers in `kestrel/llm/docselect.py`.
 
 The builder refuses to produce an unsatisfiable schema. A slot with no variants, a master with no summary wordings, or an empty layout list raises `ValueError` naming the gap, because an empty enum makes every call quarantine with no hint why. `select_config()` catches that and returns the defaults with an `error` string.
 
-On any failure, `select_config()` returns `default_config()` with `defaults_used=True`. The bad key is never written to the configuration. The CLI prints `[DEFAULTS USED` when this happens, and the review page flags it.
+A reply that fails as a whole (invalid JSON after repair, a layout or summary key that does not exist, a transport error) makes `select_config()` return `default_config()` with `defaults_used=True`. The bad key is never written to the configuration. The CLI prints `[DEFAULTS USED` when this happens, and the review page flags it.
+
+A reply that parses, names a real layout and summary, and fails only on some slot picks is handled by `_partial_selection()`. It keeps every valid pick and gives each failed slot the standard wording (the slot's `default_variant_key`, else its first variant). It returns those slots in `Selection.needs_pick`, and `defaults_used` stays `False`. The Tailor page's Pick again route stores them as `needs_pick` in the render configuration and badges each as "Needs your pick" until the operator chooses. The line shows the operator's standard wording meanwhile, and the key the model named stays in `model_picks`, never in `slots`. Downloading while any line still needs a pick returns a 409 until the operator confirms with `anyway=1`, and the choice is recorded on the render as `left_unresolved`.
 
 Hosted models get extra handling. The catalog contains the operator's resume text, so `plan_hosted_send()` redacts the confidential employer before anything leaves the machine, and refuses the send if no redaction map exists. A refusal returns the defaults, flagged.
 
 Every slot is listed under `required`, including optional ones, so the model is asked to answer all of them. The validator is more lenient and accepts an omitted optional slot.
 
-### Where selection actually runs in v0.5.0
+### Where selection runs
 
-SPEC-MODULES.md section 1.3 describes a `doc_select` task queued when an opportunity reaches an apply verdict. The code does not do that. Nothing in `kestrel/pipeline/` or `kestrel/queue/` creates or handles a document selection task. `select_config()` is called from one place, the `kestrel render MASTER_ID --opportunity N` command in `kestrel/cli.py`. The web route `/renders/new` builds its render from `default_config()` and the layout the Documents page was showing, then the operator adjusts it by hand. If you add automatic selection, you need a task type, a handler and the plumbing to store `rationale`; none of that exists yet.
+SPEC-MODULES.md section 1.3 describes a `doc_select` task queued when an opportunity reaches an apply verdict. The code does not do that. Nothing in `kestrel/pipeline/` or `kestrel/queue/` creates or handles a document selection task. `select_config()` has two callers, and both are operator actions:
+
+- `kestrel render MASTER_ID --opportunity N` in `kestrel/cli.py`.
+- **Pick again** on the Tailor page, `POST /renders/{id}/pick` in `kestrel/web/pages/renders.py` (through `_run_selection()`, a seam tests replace). On a local model it runs at once. On an online model the route first requires the operator's confirmation of that exact send: it checks the confirmation against the configured destination on the server, shows what will be sent (the wordings and a short summary of the role), and refuses when Confidential mode is on and no current employer is chosen. A failed or defaulted pick changes nothing and says why. The operator's own swaps stay as they set them, and the model's picks are kept beside them in `model_picks` so the page can show both.
+
+The route `/renders/new` still builds its first render from `default_config()` and the layout the Documents page was showing, with the look the operator chose beside it. If you add automatic selection, you need a task type, a handler and the plumbing to store `rationale`; none of that exists.
 
 ## Operator edits and the audit trail
 
@@ -70,9 +77,9 @@ The review page (`kestrel/web/pages/renders.py`) shows the chosen wording beside
 
 - **Swap** (`POST /renders/{id}/swap`) validates the key with `operator_slot_keys()`, which allows any real variant key plus `"hide"` for any slot. It writes a `SelectionOverride` row (`model_choice`, `operator_choice`) before changing the configuration. The learning loop reads those rows.
 - **Edit wording** (`POST /renders/{id}/wording`) saves the operator's typed text as a new variant with `derived=False`, then selects it through the same override path. The verbatim check does not apply, because the operator wrote it. A wording that contains a privacy stand-in code is refused, and text is capped at 2,000 characters (`_WORDING_MAX`).
-- **Look** (`POST /renders/{id}/look`) changes layout, font, alignment and accent. It is presentation only, so it writes no `SelectionOverride` row. A layout key the catalog does not have is refused.
+- **Look** (`POST /renders/{id}/look`) changes layout, font, alignment, accent, size and margins. It is presentation only, so it writes no `SelectionOverride` row. A layout key the catalog does not have is refused. `POST /renders/{id}/look/default` saves the choice as the master's `look`, and an Undo route restores the earlier one.
 
-Swaps and look changes update the live preview. The route docstring says a fresh PDF comes from a new test render.
+Swaps, look changes and the privacy switch (`POST /renders/{id}/privacy`, hide the current employer for this application) update the live preview and mark the render `stale`. The PDF file is not rewritten at that point. `refresh_pdf()` in `kestrel/docs/service.py` writes it again from the current picks, using the same `resolve()` and `render_html()` as the preview, and `GET /renders/{id}/download` calls it when the render is stale or the file is missing. The download is therefore never older than the preview. If no browser is available it answers 503 with the reason and leaves the old file as it was.
 
 On the Documents page, "suggest" asks the `variant_suggest/v1` prompt for up to two alternate wordings of one bullet. `facts_changed()` compares the numbers in the original and the candidate, normalizing units, so "$2.5M" and "$2.5 million" match while "$40 million" and "$40 billion" do not. A candidate that changes a number is marked with a problem and cannot be added, and `add_slot_variant` re-checks that and the two-per-slot limit server side instead of trusting the form. The check does not compare order, so a swapped pair gets through. The operator's review is the safeguard there.
 
@@ -97,6 +104,7 @@ How a layout looks is separate, in `kestrel/docs/styles.py`:
 
 - `LAYOUT_STYLES` maps a layout key to a style class, font, header alignment and accent. A layout with no entry reads as `classic` in Georgia, left aligned.
 - `FONTS` is a fixed list of six stacks (Georgia, Cambria, Garamond, Calibri, Arial, Segoe UI). A font arrives as a name checked against that list, never as free text, because the stack is written into the stylesheet.
+- `SIZES` scales the body text: `smaller` (0.92), `default` (1.0) or `larger` (1.08) times 10.5 pt. `MARGINS` sets the page margin: `normal` (0.5 in) or `narrow` (0.35 in). Both are chosen from these lists only, and `render_html()` falls back to `default` and `normal` for anything else.
 - The accent must be exactly `#RRGGBB`, checked by `valid_accent()`. Seven presets exist (Navy, Slate, Forest, Burgundy, Charcoal, Teal, Orange). Precedence is the render configuration, then `doc_master.look`, then the layout default.
 
 `render_html()` re-validates style, alignment, font and accent against these whitelists before they reach the template, so a caller that builds a style by hand cannot inject CSS.
@@ -113,7 +121,7 @@ How a layout looks is separate, in `kestrel/docs/styles.py`:
 `render_document()` in `kestrel/docs/service.py` runs the whole path: load the catalog, `resolve()`, `render_html()`, `render_pdf()`, then write the file and a `doc_render` row.
 
 - The HTML is the single source for the preview and the PDF, so they match. Each bullet is `<li data-vk="<variant key>">`, which lets `bullets_in_html()` assert in tests that each rendered bullet equals a `doc_variant.text` row.
-- The template is ATS safe by design: one column, no layout tables, real Unicode bullets, selectable text, Letter page with half-inch margins.
+- The template is ATS safe by design: one column, no layout tables, real Unicode bullets, selectable text, Letter page. The margin is 0.5 inch unless the operator chose `narrow` (0.35 inch).
 - `render_pdf()` uses Playwright with `print_background=True`, `prefer_css_page_size=True`, `display_header_footer=False`, and explicitly empty `header_template` and `footer_template`.
 - The browser comes from `launch_plan()`: `KESTREL_BROWSER_PATH` if set, then Edge, then Chrome, then Playwright's Chromium. Doctor uses the same plan, so it cannot disagree with what a render will use. If nothing launches, `BrowserUnavailable` names every attempt and the fix.
 - `_scrub_and_count()` copies the pages into a fresh `pypdf` writer and blanks `/Producer`, `/Creator`, `/Author` and `/Title`, so no generator string or organization name sits in the metadata. It also counts pages.

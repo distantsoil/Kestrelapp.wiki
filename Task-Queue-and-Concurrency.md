@@ -1,8 +1,8 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Task queue and concurrency
 
-Kestrel does its background work through one table, `task`. Scraping a source, embedding a posting, and scoring at Tier 1 and Tier 2 are all rows in it. This page explains how a row is claimed, retried and recovered, how the worker orders its work, and why everything shares one event loop. For the table definition, see [Database schema](Database-Schema). For the larger picture, see [Architecture overview](Architecture-Overview).
+Kestrel does its background work through one table, `task`. Scraping a source, embedding a posting, scoring at Tier 1 and Tier 2, and the longer jobs behind the buttons (stories, interview questions, company summaries, Model check, training the sorting model) are all rows in it. This page explains how a row is claimed, retried and recovered, how the worker orders its work, and why everything shares one event loop. For the table definition, see [Database schema](Database-Schema). For the larger picture, see [Architecture overview](Architecture-Overview).
 
 The design follows hard rule 5 in `CLAUDE.md`: every unit of work is a task row, so killing the process at any moment and restarting continues cleanly. Nothing that matters lives only in memory.
 
@@ -12,7 +12,7 @@ The design follows hard rule 5 in `CLAUDE.md`: every unit of work is a task row,
 
 | Column | Meaning |
 |---|---|
-| `type` | What to do: `scrape`, `embed`, `t1`, `t2`, `rescore`, `t0_recheck`, `build_stories`, `ollama_pull`, `ollama_create`. |
+| `type` | What to do: `scrape`, `embed`, `t1`, `t2`, `t0_recheck`, `build_stories`, `interview_questions`, `title_suggestions`, `org_summary`, `org_research`, `org_contacts`, `follow_up`, `train_reranker`, `bench`, `ollama_pull`, `ollama_create`. [Architecture overview](Architecture-Overview#the-worker-the-task-table-and-resumability) says who creates and who handles each. |
 | `payload` | JSON, usually `{"opportunity_id": N}` or `{"source_id": N}`, plus flags such as `requested`, `model_override` or `lane`. |
 | `status` | `pending`, `leased`, `done`, `dead` or `cancelled`. |
 | `priority` | Higher runs first. Scoring tasks use `int(pre_score * 100)`, so the best Tier 0 survivors reach the models first. |
@@ -22,7 +22,7 @@ The design follows hard rule 5 in `CLAUDE.md`: every unit of work is a task row,
 
 `TASK_STATUS` in `kestrel/db/enums.py` also lists `failed`, but no queue code writes it. A failed task ends as `dead`, and `kestrel/services/model_tasks.py` checks for both values when it reports on downloads.
 
-Not every type is scoring. `t3` does not appear in the list above because the hosted Tier 3 escalation is not a worker stage: the operator starts it for one opportunity (`kestrel/pipeline/tier3.py`). The partial unique index does name `t3` as a type it protects, but nothing in the worker leases one.
+Not every type is scoring. `t3` does not appear in the list above because the hosted Tier 3 escalation is not a worker stage: the operator starts it for one opportunity (`kestrel/pipeline/tier3.py`). Score again is not a type either: it sets `rescore` in the payload of a `t1` or `t2` task (`kestrel/queue/rescore.py`). The partial unique index below does name `t3` and `rescore` as types it protects, but nothing creates or leases a task of either type.
 
 ## The queue API
 
@@ -55,9 +55,11 @@ The update repeats the same condition, so if two workers pick the same candidate
 
 ### Heartbeat, complete, fail
 
-- `heartbeat(task_id, worker_id)` extends `lease_until` only if that worker still holds the task.
+- `heartbeat(task_id, worker_id)` extends `lease_until` only if that worker still holds the task. Renewal loops are canceled when a task ends, often mid-write, and a cancel landing inside a database call would abandon its connection unclosed. So the write is shielded (`asyncio.shield`): it runs to the end even when the caller is canceled, and the cancel is raised afterwards.
 - `complete(task_id, worker_id)` marks it `done` only for the owning worker. A stale worker whose lease expired cannot overwrite a task that was re-leased to someone else.
 - `fail(task_id, error, retry=True)` records `last_error`. If `retry` is true and `attempts < max_attempts`, the task goes back to `pending` with its lease cleared. Otherwise it becomes `dead`.
+
+- `defer(task_id, note)` gives a leased task back unstarted: `pending` again, the lease's attempt refunded, the reason kept in `last_error`. It is for work that cannot go out right now and is neither failed nor lost (see Pause, hold and stop).
 
 The worker passes `retry=False` for scrapes. A scrape that failed already recorded a `scrape_run`, and retrying through the queue would hit a public site that just answered with an error.
 
@@ -71,7 +73,7 @@ Several scoring lanes commit lease, result and completion back to back. On a slo
 |---|---|
 | Handler returns an error outcome or raises | `fail(..., retry=True)`: back to `pending` until `max_attempts`, then `dead`. The worker keeps draining. |
 | Process killed mid-task | The lease expires. At the next worker start, `reclaim_expired()` returns the row to `pending`, or to `dead` if its attempts are used up. |
-| Graceful quit | The worker is told to stop and given 30 seconds to finish in-flight tasks. `release_all_leased()` then returns anything still leased to `pending`, so a restart resumes at once. |
+| Graceful quit | The worker is told to stop and has `WORKER_STOP_S` (1 second, `kestrel/web/app.py`) to exit on its own, then it is canceled. A quit never waits on a running model call. `release_all_leased()` then returns anything still leased to `pending`, so a restart resumes at once. |
 | Orphaned role | A role at `t0_pass` or `t1_pass` with no live task, no newer evaluation and no quarantine gets its task re-enqueued once (`kestrel/pipeline/orphans.py`). A second orphaning is shown as "stuck" with a Score again button instead of looping. |
 | Open run left by a killed process | `close_orphaned_runs` closes the stale `run` row at startup. |
 
@@ -88,7 +90,7 @@ A Tier 2 call can outlive any fixed lease. The per-request timeout is 600 second
 - The lease is 900 seconds (`_TASK_LEASE_S`), longer than one request.
 - A heartbeat task (`_renew_lease`) renews it every 120 seconds while the handler runs. A "database is locked" answer backs off and retries sooner. If the heartbeat finds the lease already lost, it stops renewing and logs `pipeline_lease_lost`.
 
-Scrapes use a 1,800 second lease with no heartbeat. The default for a bare `lease()` call is 300 seconds.
+Scrapes use a 1,800 second lease with no heartbeat. The default for a bare `lease()` call is 300 seconds. Each background drain of a long job leases its own tasks and renews the lease while the job runs: story builds, interview questions, title suggestions, company summaries and Model check use `_renew` in `kestrel/interview/story_task.py` (a 600 second lease, renewed every 120), research and follow-up drafts reuse the scoring heartbeat `_renew_lease`, and training the sorting model has its own.
 
 ## A single event loop
 
@@ -113,14 +115,18 @@ Each background task gets a done callback (`_log_task_failure`) so a task that d
 
 ## The worker cycle
 
-`_worker_loop` in `kestrel/web/app.py` repeats a cycle. The one in `Worker.run` (`kestrel/pipeline/worker.py`) is the same sequence without scraping, and `kestrel worker` runs only the embed, Tier 1 and Tier 2 drains.
+`_worker_loop` in `kestrel/web/app.py` repeats a cycle. `Worker.run` in `kestrel/pipeline/worker.py` (behind `kestrel run`) is the same core without scraping and without the background drains in step 6, and `kestrel worker` runs only the embed, Tier 1 and Tier 2 drains.
 
-1. Re-read settings from the `setting` table layer, so a change in the UI applies with no restart.
+1. Re-read settings from the `setting` table layer, so a change in the UI applies with no restart, and consume a one-shot run mode if "Run now" queued one. Open a Run row for the cycle when there is pipeline work.
 2. Drain `scrape` tasks, one source at a time. Each source rate-limits its own host, and running sources in parallel would only multiply that.
 3. Re-check roles the rules set aside under an older profile (`recheck.drain`, below). Then run the Tier 0 sweep. It moves `new` roles to `t0_pass` or `t0_reject` and enqueues a `t1` task per survivor.
-4. Drain `embed`, then `t1`, then `t2`. If the app is otherwise idle, release the day's share of lane tasks and drain `t1` and `t2` once more (below).
-5. Build any stories the operator queued, check reranker drift (at most every 15 minutes unless Tier 1 ran), and run a liveness check at most hourly.
-6. If nothing was done, wait five seconds, then go again.
+4. Drain `embed`, then `t1`, then `t2`.
+5. Release the day's share of waiting lane tasks, if Kestrel is otherwise idle, and drain `t1` and `t2` once more (below). The lane now holds only rows from earlier versions.
+6. Unless paused, run the background drains, each after every tier has drained so none swaps a model under scoring: story builds (`build_stories`), likely interview questions (`interview_questions`), suggested titles (`maybe_request`, then `title_suggestions`), company summaries (`request_weekly`, then `org_summary`), company research and contacts (`org_research`, `org_contacts`), follow-up drafts (`follow_up`), then Model check (`bench`, see [Benchmarking](Benchmarking)).
+7. Check reranker drift (at most every 15 minutes, or after any Tier 1 work), run a liveness check at most hourly, and give the sorting-model training drain (`train_reranker`, see [Learning loop internals](Learning-Loop-Internals)) a turn.
+8. If nothing was done, wait five seconds, then go again.
+
+Model downloads and builds (`ollama_pull`, `ollama_create`) are not in this loop. `_setup_models_loop` in `kestrel/web/app.py` runs them beside it (`kestrel/services/model_tasks.py`), so a long download never holds up scoring and a long scoring cycle never holds up a download.
 
 ### Tier draining
 
@@ -130,13 +136,22 @@ Within a tier, `drain_tier` runs `concurrency` leases in parallel (`asyncio.gath
 
 `CLAUDE.md` now says the same as the code: tiers drain one at a time with no exception when two tiers share a model. The worker drains embed, `t1` and `t2` in that order whatever models they use.
 
-### The background lane
+### The background lane (earlier rows only)
 
-Roles from company boards that Kestrel found on its own (see [Adding a job board adapter](Adding-a-Job-Board-Adapter)) can number in the hundreds. A role the smart filter does not keep is stored and goes through Tier 0, but its `t1` task is created in the lane: payload `lane` is 1, `priority` is -1000, and the priority it will have once released is kept in `lane_priority` (`kestrel/pipeline/lane.py`). `claimable()` excludes lane tasks through `in_lane()` in `kestrel/queue/queue.py`, so the lease never takes one and the drain counts ignore them. A role you ask for with Score anyway or Score again is exempt and runs at once, and that request takes a waiting task out of the lane (`queue/rescore.py`).
+Earlier versions did not drop a role from a company board that the smart filter judged unrelated. They stored it, ran Tier 0, and parked its `t1` task in a background lane to be scored when Kestrel was idle. That is no longer how it works. Since D-SRC-13 the area and title checks run at ingest, before anything is stored, and a role they reject costs no row and no task. It is counted on its scrape run as `dropped_outside_area` or `dropped_unrelated_title` (see [Adding a job board adapter](Adding-a-Job-Board-Adapter)). Nothing creates a lane task now: `kestrel/pipeline/lane.py` opens with "No new roles enter this lane". The code stays to drain rows that databases from earlier versions still hold.
 
-`release_due` runs at the end of a cycle, via `Worker.release_lane`. It frees tasks only when nothing else is claimable and no role waits for Tier 0. It frees at most `pipeline.lane_daily_cap` per local day (default 200, 0 turns it off), highest `pre_score` first, and stamps `lane_released_on` so the cap survives a restart. Freed tasks then drain tier by tier like any other. When Tier 1 or Tier 2 runs on an online model, `release_due` frees nothing, so the lane never spends money unprompted.
+A lane task has payload `lane` 1, `priority` -1000 (`LANE_PRIORITY`), and the priority it will have once released in `lane_priority`. `claimable()` excludes lane tasks through `in_lane()` in `kestrel/queue/queue.py`, so the lease never takes one and the drain counts ignore them. A role you ask for with Score anyway or Score again is exempt and runs at once, and that request takes a waiting task out of the lane (`kestrel/queue/rescore.py`).
 
-The Sources page shows the waiting count and a Score everything now button. `POST /sources/score-everything` calls `release_all`, which frees every waiting task, ignores the daily cap and does not stay on. The page states the estimated time first (the median of the last 100 evaluation latencies, or a rough 60 seconds per role when fewer than five exist) and the cost on an online model, and the route refuses a request without the `confirm` field. All of this state lives on task rows, so a kill mid-way resumes (hard rule 5).
+`Worker.release_lane` runs at the end of a cycle and calls `lane.release_due`:
+
+1. It rechecks every waiting task. `reject_mismatch` applies today's ingest rules to the role without a model (the country allowlist through `parse_location`, then `smart_filter.keep`). A clear mismatch is set to `t0_reject` with a reason beginning `outside_area:` or `unrelated_title:`, and its task is marked `done`. This runs whether Kestrel is busy, capped or on an online model.
+2. If Tier 1 or Tier 2 runs on an online model it stops there and frees nothing, so the lane never spends money unprompted.
+3. If `pipeline.lane_daily_cap` is 0, or anything is claimable (a scrape, embed or scoring task) or a role waits for Tier 0, it stops.
+4. Otherwise it frees up to the day's remaining share (the cap, default 200, minus those already released on the person's local date), highest `lane_priority` first. A freed task gets `lane` 0, its priority back, `lane_local_only` true and `lane_released_on` stamped, so the cap survives a restart.
+
+Freed tasks then drain tier by tier like any other. `lane_local_only` keeps them local for good: `_score_one` rechecks the role again before scoring, and if a scoring tier now points at an online backend it defers the task with "held: background roles use local models only" instead of running it.
+
+The Sources page shows the waiting count only when it is above zero, with a **Score everything now** button. `POST /sources/score-everything` refuses a request without the `confirm` field (400), refuses when Tier 1 or Tier 2 is online (400, "Nothing was sent"), and otherwise calls `release_all`, which makes the same recheck and then frees every survivor, ignoring the daily cap. The confirmation panel states the estimated time first (the median of the last 100 evaluation latencies, or a rough 60 seconds per role when fewer than five exist). There is no online cost to state, because the lane scores locally only. All of this state lives on task rows, so a kill mid-way resumes (hard rule 5).
 
 ### Re-checking set-aside roles
 
@@ -147,6 +162,7 @@ Saving a profile change to anything the Tier 0 rules read queues a `t0_recheck` 
 - The tray's Pause sets a process-wide flag. `is_paused()` is also true while a maintenance operation holds the worker (`worker_held()`), and a tray Resume cannot release that hold. Restore and reset take the hold so the worker never writes into data being replaced.
 - Every drain checks `_halted()` between tasks. A pause lets the leased task finish and claims nothing more.
 - A switched-off track is a hold on tasks, not a deletion. Tasks for that track's sources and roles stay `pending` and are not claimable (`held_by_track` in `kestrel/queue/queue.py`), so switching the track back on resumes them. Tasks the operator explicitly requested (Score again, a retry) are never held.
+- Work that cannot go out right now is deferred, not failed (`TaskQueue.defer`). The worker defers a task when its online destination changed or was not confirmed ("held: online destination changed or was not confirmed"), when a lane task would reach an online model, and when a key is out of credit (`OutOfCredit`). Work that would run on a backend on credit hold is not leased at all (`_hold_exclusion`). A deferred task is excluded for the rest of that drain, so it is not leased again in a loop.
 - A crashed lane does not take the run down. `_gather_workers` awaits every sibling, counts the crash in the tier's error count, and lets the next tier run. The run is then reported as having errors instead of clean.
 
 ## Ollama parallelism settings

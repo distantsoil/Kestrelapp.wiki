@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Packaging and releases
 
@@ -16,7 +16,7 @@ That entry point does two jobs. With no arguments it opens the desktop app. With
 Kestrel.exe                      opens the window
 kestrel-cli.exe doctor --quick   Windows console twin, runs the CLI
 Kestrel.app/Contents/MacOS/Kestrel doctor --quick     macOS
-./Kestrel-0.6.1-x86_64.AppImage doctor --quick        Linux
+./Kestrel-0.7.0-x86_64.AppImage doctor --quick        Linux
 ```
 
 Windows gets a second executable from the same build because a windowed program has no console to print CLI output to. `kestrel-cli.exe` shares the same `_internal` folder, so it adds a few hundred kilobytes, not a second copy of the app. It cannot be called `kestrel.exe`, since NTFS is case-insensitive and that would collide with `Kestrel.exe`.
@@ -61,7 +61,7 @@ A frozen app fails in ways the source tree never does, usually on the first laun
 | macOS Finder can pass `-psn_<n>` | `cli_args()` drops it, so a double-click does not look like a CLI command. |
 | Modules imported by string are invisible to PyInstaller | The page routers (`kestrel.web.pages`, loaded by name in `web/app.py`) and the signal source adapters are listed as hidden imports. Collecting all of `kestrel` crashes PyInstaller's analysis subprocess (it drags in jobspy, pandas and scipy together), so only those two packages are collected. |
 | Starlette imports its form parser by string | `python_multipart` and `multipart` are hidden imports; form posts would fail only in the frozen app. |
-| Package data is not on `__file__`-relative paths | Config, prompts, templates and static files load through `importlib.resources` (`kestrel/paths.py`) and ship as `datas`. `test_every_package_data_file_is_shipped` compares the repo against the spec. |
+| Package data is not on `__file__`-relative paths | Config, prompts, templates and static files load through `importlib.resources` (`kestrel/paths.py`) and ship as `datas`. The spec collects `resources/**/*` and `web/static/**/*`, among others, so new files in those folders need no spec change: the Manrope interface font under `web/static/fonts/manrope` and the ISO 3166 country table `resources/iso3166.csv` (read by the ingest location parser) are examples. `test_every_package_data_file_is_shipped` fails if a non-Python file under `kestrel/` matches no include pattern. |
 | Alembic cannot import its migrations from the archive | `versions/*.py` ship as data files, keeping the `kestrel/` prefix, and the config uses an absolute `script_location` and a plain `sqlite://` URL. See [Database schema](Database-Schema). |
 | `tiktoken` downloads its encoding on first use | `cl100k_base` is vendored in `kestrel/resources/tiktoken_cache`, and `kestrel/ingest/tokens.py` points `TIKTOKEN_CACHE_DIR` at it, so tokenizing works offline. |
 | JobSpy's HTTP library is a native extension with a sibling folder | JobSpy 1.3.0 uses `curl_cffi`, which loads libcurl-impersonate from a delvewheel folder named `curl_cffi.libs` next to the package. That folder is not a Python package, so `packaging/kestrel.spec` adds its files to the bundle root by name beside `collect_all("curl_cffi")`. The earlier `tls_client` Go library and the Windows preload in `kestrel/__init__.py` are gone, because the same native libraries now load cleanly in either order (`tests/test_native_load_order.py` guards that). |
@@ -99,7 +99,7 @@ preflight, then linux + macos + windows in parallel, then release, then website
 |---|---|
 | `preflight` | Runs `scripts/changelog_section.py` for the version and fails early if the `CHANGELOG.md` section is missing. It fails a tag push whose version differs from `__version__` in `kestrel/__init__.py` (a prerelease suffix is ignored), and a tag whose GitHub Release is already published. For a stable tag it also checks that the `WEBSITE_TOKEN` secret is set, before any installer is built. |
 | `linux`, `macos`, `windows` | Fetch the embedding model, build, smoke-test the frozen CLI, write a `SIGNING-<platform>.txt` marker, upload artifacts. |
-| `release` | Downloads the artifacts, writes `SHA256SUMS.txt` and a combined `SIGNING.txt`, builds the release body from the CHANGELOG section plus the signing lines, creates the GitHub Release as a draft, uploads every installer to it, and only then publishes it. A tag with a hyphen (`v0.6.0-rc.1`) is marked as a prerelease. |
+| `release` | Downloads the artifacts, writes `SHA256SUMS.txt` and a combined `SIGNING.txt`, builds the release body from the CHANGELOG section plus the signing lines, creates the GitHub Release as a draft titled `Kestrel vX.Y.Z` (the tag name after "Kestrel "), uploads every installer to it, and only then publishes it. A tag with a hyphen (`v0.6.0-rc.1`) is marked as a prerelease. |
 | `website` | Stable tags only. Builds `latest.json` and commits it to the website repository. |
 
 The release job does not write `latest.json`. The separate `website` job does, after `release` succeeds.
@@ -112,7 +112,7 @@ The public repository has immutable releases: a published release takes no more 
 
 ## Version numbers
 
-Kestrel uses semantic versioning (`MAJOR.MINOR.PATCH`). While the major number is 0, any minor release may change behavior, so read the notes before updating. Release candidates such as `0.7.0-rc.1` are never offered as updates: the update checker reads only `latest.json`, and the feed builder refuses a hyphenated version (`scripts/build_latest_json.py`) and the `website` job skips such a tag. The user-facing explanation is at [kestrelapp.co/docs/versions](https://kestrelapp.co/docs/versions).
+Kestrel uses semantic versioning (`MAJOR.MINOR.PATCH`). While the major number is 0, any minor release may change behavior, so read the notes before updating. Release candidates such as `0.8.0-rc.1` are never offered as updates: the update checker reads only `latest.json`, and the feed builder refuses a hyphenated version (`scripts/build_latest_json.py`) and the `website` job skips such a tag. The user-facing explanation is at [kestrelapp.co/docs/versions](https://kestrelapp.co/docs/versions).
 
 ### Signing
 

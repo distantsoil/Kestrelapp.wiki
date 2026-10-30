@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # Database schema
 
@@ -25,20 +25,22 @@ The models are in `kestrel/db/models.py`. Where this page and the models disagre
 - `make_async_engine` uses `sqlite+aiosqlite://` and serves the app: the worker, the scheduler and every web request.
 - `make_sync_engine` uses plain `sqlite://` and exists for Alembic and for code that has to run outside the event loop.
 
-Both register the same `connect` listener, `_apply_pragmas`, so every connection runs three statements before anything else:
+Both register the same `connect` listener, `_apply_pragmas`, so every connection runs four statements before anything else:
 
 ```sql
 PRAGMA journal_mode=WAL;
+PRAGMA synchronous=NORMAL;
 PRAGMA busy_timeout=5000;
 PRAGMA foreign_keys=ON;
 ```
 
-The engine code sets no `synchronous` pragma, no `connect_args` and no custom pool class, so SQLite's defaults and SQLAlchemy's default pool apply. `tests/test_db_schema.py::test_wal_and_busy_timeout_on_every_connection` asserts all three values.
+The engine code sets no `connect_args` and no custom pool class, so SQLAlchemy's default pool applies. `tests/test_db_schema.py::test_wal_and_busy_timeout_on_every_connection` asserts WAL, the timeout and foreign keys. Two more tests in that file (`test_new_async_connections_use_normal_synchronous`, `test_new_sync_connections_use_normal_synchronous`) assert that fresh connections, including ones opened after the engine was disposed, report `synchronous` as 1 (`NORMAL`).
 
 What each setting does in practice:
 
 - **WAL** lets readers continue while a writer commits. The web UI polls (the live run summary reads every 5 seconds) while the worker writes, and WAL is what keeps those from blocking each other. It also means the database is three files on disk while open: `kestrel.db`, `kestrel.db-wal` and `kestrel.db-shm`.
 - **`busy_timeout=5000`** makes a writer wait up to five seconds for the lock before SQLite answers "database is locked". There is still only one writer at a time. On a slow disk, five seconds can run out when several scoring lanes commit back to back, and `TaskQueue` retries those errors itself (see the queue page).
+- **`synchronous=NORMAL`** is the setting SQLite recommends with WAL. It skips syncing the WAL on every commit. After an application crash, committed data is intact. After a power loss, the most recent commits can be lost while the database stays consistent, and the task queue resumes from its last durable state.
 - **`foreign_keys=ON`** is off by default in SQLite and per connection, so it has to be set here. Deleting a parent row that other rows reference fails instead of leaving orphans.
 
 The app engine is a module-level singleton (`get_engine`, `get_sessionmaker` in `kestrel/db/engine.py`). The sessionmaker uses `expire_on_commit=False`, so objects stay readable after a commit. `reset_engine` disposes the engine. `forget_engine` drops it without awaiting, for the case where the event loop that owned it has already gone. Using an engine from a second event loop gives cross-loop aiosqlite errors that look like corruption, which is why the app runs everything on one loop.
@@ -59,22 +61,22 @@ Copying `kestrel.db` while the app runs can pair a stale main file with a WAL th
 
 ## The tables
 
-There are 40 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.py` lists them in `EXPECTED_TABLES` (it omits `frontier_transmission`, which was added later by migration 0005).
+There are 45 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.py` lists 39 of them in `EXPECTED_TABLES`. It omits `frontier_transmission` (added by migration 0005) and the five that came with the later features: `interview_question_set` (0021), `title_suggestion` (0022), and `org_summary`, `contact_import` and `connection_position` (all 0023).
 
 | Group | Tables |
 |---|---|
-| Profile and sources | `profile`, `source`, `scrape_run` |
+| Profile and sources | `profile`, `source`, `scrape_run`, `title_suggestion` |
 | Roles and organizations | `org`, `opportunity`, `opportunity_embedding`, `comp_observation` |
 | Scoring | `evaluation`, `quarantine`, `frontier_transmission` |
 | Tracking | `pursuit`, `status_event`, `notification`, `saved_view` |
 | Infrastructure | `task`, `run`, `setting` |
 | Documents | `doc_master`, `doc_layout`, `doc_section`, `doc_slot`, `doc_variant`, `doc_render` |
-| Research and contacts | `org_research`, `contact`, `outreach_draft`, `connection`, `interaction` |
-| Interview | `story`, `story_usage`, `prep_pack`, `mock_session` |
+| Research and contacts | `org_research`, `org_summary`, `contact`, `contact_import`, `connection_position`, `outreach_draft`, `connection`, `interaction` |
+| Interview | `story`, `story_usage`, `prep_pack`, `interview_question_set`, `mock_session` |
 | Offers | `offer`, `engagement_offer` |
 | Learning | `label`, `outcome`, `calibration`, `ml_model`, `verdict_override`, `selection_override` |
 
-**`opportunity`** is the center of the schema. One row per posting or trigger, with a `track` (`employment` or `consulting`), the normalized fields (location, compensation, remote type), `description_md`, the `content_hash` and `dedup_group_id` used by deduplication, a `ghost_score`, and the pipeline `stage` (`new`, `t0_pass`, `t0_reject`, `t1_pass`, `t1_reject`, `t2_done`, `t3_done`, `error`, `quarantined`). `stage` tracks tier progress. Hiding a role sets `archived_at` and `archive_reason` and leaves `stage` alone, so the two stay independent.
+**`opportunity`** is the center of the schema. One row per posting or trigger, with a `track` (`employment` or `consulting`), the normalized fields (location, compensation, remote type), `description_md`, the `content_hash` and `dedup_group_id` used by deduplication, a `ghost_score`, and the pipeline `stage` (`new`, `t0_pass`, `t0_reject`, `t1_pass`, `t1_reject`, `t2_done`, `t3_done`, `error`, `quarantined`). `stage` tracks tier progress. Hiding a role sets `archived_at` and `archive_reason` and leaves `stage` alone, so the two stay independent. `liveness` records whether the posting is still open. Two columns from migration 0020 back it: `liveness_strikes` counts consecutive reads that looked expired, and a posting closes on the second one, not the first, so one transient 404 cannot close a role the operator is pursuing. `closed_reason` then says why (`http_404`, `http_410`, `page_text`; `ats_missing` is reserved, see `CLOSED_REASONS` in `kestrel/db/enums.py`).
 
 **`evaluation`** holds one row per scoring result, tagged with `tier`, `model`, `prompt_version` and `content_version`. The last one ties a result to the version of the posting it scored, which makes re-evaluating unchanged content idempotent. `raw_response` keeps the model's reply.
 
@@ -84,7 +86,13 @@ There are 40 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.
 
 **`doc_variant.text`** is the operator's own wording, stored byte for byte. The document engine only ever selects among variants; it never writes new text into a rendered document.
 
-**`setting`** is a key-value table holding the highest-precedence layer of configuration, above environment, dotenv and YAML (`Settings` in `kestrel/config.py`).
+**`setting`** is a key-value table holding the highest-precedence layer of configuration, above environment, dotenv and YAML (`Settings` in `kestrel/config.py`). Not every row is configuration. Some hold content or short-lived UI state: interview prep notes, a role kept with Save for later, and the Applications board's Undo snapshots, which are rows named `undo.pursuit.<token>` kept for a day (`kestrel/services/pursuit_undo.py`). `NON_CONFIG_PREFIXES` and `STATE_KEYS` in `kestrel/services/setting_overrides.py` list them, and the configuration layer excludes them in SQL so a polled page never reads them.
+
+**`org`** carries `hidden_at` (migration 0023). A hidden company keeps its rows; its roles stay out of Pipeline and Today until it is shown again. **`profile`** has `first_name` and `last_name` beside `full_name`; the migration split an existing name on its first space and kept `full_name` as written, because it is the resume header.
+
+**`org_summary`** is the sourced company summary, one row per organization (a unique `org_id`). **`contact_import`** records each LinkedIn connections import, and **`connection_position`** keeps a contact's position history across imports. Neither table has an email column. Migration 0023 adopted contacts from the older importer and erased any email address they held.
+
+**`interview_question_set`** holds the likely interview questions generated when a role is marked Applied. The active set for a pursuit is the one whose `superseded_at` is null, and a partial unique index keeps it to one. **`title_suggestion`** holds job titles the model proposes for the target titles; its title is unique case-insensitively across every status, so a dismissed title is never suggested again.
 
 **`frontier_transmission`** is the audit trail for Tier 3 escalation, one row per payload actually sent to a hosted model. See [Security and privacy model](Security-and-Privacy-Model).
 
@@ -92,11 +100,14 @@ There are 40 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.
 
 ```text
 source ──< scrape_run
-source ──< opportunity >── org ──< org_research
+source ──< opportunity >── org ──1 org_summary
+                │            ├──< org_research
                 │            └──< contact ──< connection
-                │                         └──< interaction
+                │                         ├──< interaction
+                │                         └──< connection_position >── contact_import
                 ├──< evaluation ──< verdict_override
                 ├──< quarantine
+                ├──< interview_question_set  (one active per pursuit)
                 ├──< opportunity_embedding   (one per opportunity)
                 ├──1 pursuit ──< status_event
                 │       ├──< offer
@@ -123,12 +134,14 @@ The model file defines the indexes with `index=True` or an explicit `Index`. The
 | `ux_task_live_scoring` | `task` | Partial unique index: one live `t1`, `t2`, `t3` or `rescore` task per opportunity (migration 0014). |
 | `ix_task_updated`, `ix_evaluation_created`, `ix_quarantine_created`, `ix_scrape_run_started` | various | The live run summary reads recent rows by time on a 5 second poll (migration 0016). |
 | `ux_frontier_transmission_payload` | `frontier_transmission` | One transmission per confirmed payload; the database settles a double confirm (migration 0017). |
+| `ux_interview_question_set_active` | `interview_question_set` | Partial unique index on `pursuit_id` where `superseded_at IS NULL`: one active question set per pursuit (migration 0021). |
+| `ux_title_suggestion_title` | `title_suggestion` | Unique on `lower(title)`, so a title is suggested once, whatever happened to it (migration 0022). |
 
-Two of these, `ux_task_live_scoring` and `ux_frontier_transmission_payload`, are the database acting as the referee for a race between two writers. Application-level "have I done this already?" checks cannot close that window, and a unique index can.
+Two of these, `ux_task_live_scoring` and `ux_frontier_transmission_payload`, are the database acting as the referee for a race between two writers. Application-level "have I done this already?" checks cannot close that window, and a unique index can. `ux_interview_question_set_active` and `ux_title_suggestion_title` are uniqueness rules in the same style: one active question set per pursuit, and one row per title.
 
 ## Migrations
 
-The schema is managed by Alembic. The revisions are in `kestrel/db/migrations/versions/` and are numbered `0001` through `0019`, each pointing at the previous one. `0001_initial_schema.py` creates the whole starting schema (its header says Alembic generated it). The later ones are small and additive: a column, an index, or a table. Some also repair existing rows first. `0014` cancels duplicate live tasks before it creates the unique index, because the `CREATE` would fail on existing duplicates.
+The schema is managed by Alembic. The revisions are in `kestrel/db/migrations/versions/` and are numbered `0001` through `0024`, each pointing at the previous one. `0001_initial_schema.py` creates the whole starting schema (its header says Alembic generated it). The later ones are small and additive: a column, an index, or a table. Some also repair existing rows first. `0014` cancels duplicate live tasks before it creates the unique index, because the `CREATE` would fail on existing duplicates.
 
 ### How they run
 
@@ -160,9 +173,9 @@ kestrel db current    # print the applied revision, or "not initialized"
 ### Adding a migration
 
 1. Change the model in `kestrel/db/models.py`.
-2. Add `versions/00NN_short_name.py` with `revision = "00NN"` and `down_revision` set to the previous revision. Use `op.batch_alter_table` for column changes. Put the reason in the docstring, as the existing ones do.
+2. Add `versions/00NN_short_name.py` with `revision = "00NN"` and `down_revision` set to the previous revision. Use `op.batch_alter_table` for column changes, with `recreate="never"` when the table is a parent that other tables reference: with `foreign_keys=ON`, a batch rebuild drops and recreates the table, and the drop fails on any row that is still referenced (`0013`, `0015`, `0023` and `0024` do this). Put the reason in the docstring, as the existing ones do.
 3. Keep it additive where you can. If an index or constraint could fail on existing rows, fix the rows in the same migration, as `0014` does.
-4. If you add a table, add its name to `EXPECTED_TABLES` in `tests/test_db_schema.py`. If you add an index the app depends on, add it to `test_required_indexes_exist`.
+4. If you add a table, add its name to `EXPECTED_TABLES` in `tests/test_db_schema.py` (six tables are missing from it today). If you add an index the app depends on, add it to `test_required_indexes_exist`.
 5. Run `uv run --extra dev python scripts/check.py`.
 
 Every test that uses the `sm` fixture builds its database by running the real migration chain (`tests/conftest.py`), so a broken revision fails the suite broadly rather than in one place. No test compares the models to the migrated schema (no `compare_metadata`), so a model column without a matching migration is caught only when something touches that column.

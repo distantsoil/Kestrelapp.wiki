@@ -1,4 +1,4 @@
-Checked against v0.6.1 (commit 3b06892) on October 19, 2026.
+Checked against v0.7.0 on October 30, 2026.
 
 # CLI reference
 
@@ -290,7 +290,7 @@ kestrel bench --models model-a --prompt-version evaluate/v1,evaluate/v2
 
 ### `kestrel export`
 
-Dump opportunities with their latest Tier 2 evaluation. The columns are `id`, `track`, `title`, `org`, `stage`, `verdict`, `score`, `ghost_score`, `liveness` and `url`. Confidential mode redacts the employer in the output, because an export is a file on disk.
+Dump opportunities with their latest Tier 2 evaluation. The columns are `id`, `track`, `title`, `org`, `stage`, `verdict`, `score`, `ghost_score`, `liveness`, `closed_reason` and `url`. `closed_reason` says why a posting was marked closed (`http_404`, `http_410` or `page_text`) and is empty for a posting still open or closed before the column existed. Confidential mode redacts the employer in the output, because an export is a file on disk.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -302,7 +302,7 @@ There is no stage filter.
 
 ### `kestrel backup` and `kestrel restore`
 
-`backup [--out DIR]` writes a timestamped zip containing a consistent copy of the database, the YAML config and the generated documents and prep packs. It never contains `.env`, so API keys are not in a backup (`kestrel/services/backup.py`). Without `--out` the zip goes to the data folder.
+`backup [--out DIR]` writes a timestamped zip containing a consistent copy of the database, the YAML config and the generated documents and prep packs. It never contains `.env` or the LAN shared key, so API keys and that secret are not in a backup (`kestrel/services/backup.py`). Without `--out` the zip goes to the data folder.
 
 `restore PATH` validates the whole zip before touching anything, snapshots the current database to `kestrel.db.pre-restore-<UTC>`, restores, then runs migrations so a backup from an older version is upgraded. If the app is running it exits 2 and tells you to restore from Settings or quit first. A rejected zip exits 1.
 
@@ -315,11 +315,11 @@ Start the API and worker without the desktop window. This is how Kestrel runs on
 | `--no-worker` | Serve the API without the worker. |
 | `--open` / `--no-open` | Open the UI in a browser once the server is healthy. The default is on for macOS and Linux when a display is available and `KESTREL_HEADLESS=1` is not set, and off on Windows. |
 
-There is no `--port` option. The server binds `127.0.0.1` on the first free port of the ladder 8765 to 8774, and falls back to an OS-assigned port if all ten are busy (`kestrel/web/serve.py`, `PORT_LADDER`). It writes `{"port": ..., "pid": ...}` to `runtime.json` in the data folder, prints the URL, and removes the file when it stops. Ctrl+C stops it. See [REST API](REST-API) for what the server exposes.
+There is no `--port` option. The server binds `127.0.0.1` (all interfaces only when LAN access, `server.bind_all`, is on) on the first free port of the ladder 8765 to 8774, and falls back to an OS-assigned port if all ten are busy (`kestrel/web/serve.py`, `PORT_LADDER`). It writes `{"port": ..., "pid": ...}` to `runtime.json` in the data folder, prints the URL, and removes the file when it stops. Ctrl+C stops it. See [REST API](REST-API) for what the server exposes.
 
 ### `kestrel mcp`
 
-Start the MCP server alone over SSE. The `--port` option overrides `mcp.port`, which defaults to 9110. It binds `127.0.0.1`. See [MCP server](MCP-Server).
+Start the MCP server alone over SSE. The `--port` option overrides `mcp.port`, which defaults to 9110. It binds `127.0.0.1` unless LAN access is on, in which case a non-loopback client needs the shared secret. See [MCP server](MCP-Server).
 
 ### `kestrel reset`
 
@@ -334,4 +334,4 @@ It refuses with exit 2 if Kestrel is running, or if the folder does not look lik
 
 ### Other commands
 
-`kestrel version` prints the version string. `kestrel screenshots` runs `scripts/capture_screenshots.py` against fictional seed data to regenerate `docs/images/`. It needs a source checkout and Edge through Playwright, and exits 2 if the script is missing. `kestrel research ORG [--id N]` runs the same company research as the role page, through `run_org_research` in `kestrel/services/org_research.py`. The organization must already exist: the name is matched against normalized org names, exactly first and then by substring, and nothing is created. No match exits 1. More than one match lists the ids and exits 1, and `--id` picks one. It fetches public pages only, with the usual User-Agent, rate limit and `robots.txt` handling, and sends nothing anywhere. When fewer than two sources were available it prints `INSUFFICIENT` instead of a summary, as the sample-size rule requires. Otherwise it prints the summary, signals with their sources, unknowns and the suggested angle.
+`kestrel version` prints the version string. `kestrel screenshots` runs `scripts/capture_screenshots.py` against fictional seed data to regenerate `docs/images/`. It needs a source checkout and Edge through Playwright, and exits 2 if the script is missing. `kestrel research ORG [--id N]` runs the same company research as the role page, through `run_org_research` in `kestrel/services/org_research.py`. The organization must already exist: the name is matched against normalized org names, exactly first and then by substring, and nothing is created. No match exits 1. More than one match lists the ids and exits 1, and `--id` picks one. It reads public pages only: a company's own site, with `robots.txt` checked, and SEC EDGAR, under its own fair-access rules. It sends nothing anywhere. When fewer than two sources were available it prints `INSUFFICIENT` instead of a summary, as the sample-size rule requires. Otherwise it prints the summary, signals with their sources, unknowns and the suggested angle.
