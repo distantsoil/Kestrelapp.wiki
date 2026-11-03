@@ -36,4 +36,7 @@
 - [Outbound calls](Outbound-Calls)
 - [Benchmarking](Benchmarking)
 
+**Workarounds and Troubleshooting**
+- [Kestrel Wont Start after turning on the MCP Switch 0.7.4 ](Known-Issue-‐-Kestrel-will-not-start-after-turning-on-the-MCP-switch-(0.7.4))
+
 [User guides on kestrelapp.co](https://kestrelapp.co/guides)
