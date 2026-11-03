@@ -1,0 +1,35 @@
+
+**Status:** workaround for 0.7.4 on Windows. Remove this page, or mark it fixed, when the release that guards the MCP start and bundles `fastmcp` ships.
+
+## What happens
+If you turn on **Connect an AI assistant (MCP)** in Settings in the installed 0.7.4 app, Kestrel fails to start on every later launch. The error screen says "Kestrel's local server did not answer in time" and "Trying again usually fixes it". Trying again does not help, because the switch is saved as on. Your data is not lost.
+
+## How to turn the switch off
+1. Quit Kestrel fully, including from the tray. In Task Manager, end any leftover Kestrel process.
+2. Back up the folder `%LOCALAPPDATA%\Kestrel\data`, or at least `kestrel.db` and any `kestrel.db-wal` and `kestrel.db-shm` files beside it.
+3. In PowerShell, check the setting. It should print a row with `true`:
+
+```
+python -c "import sqlite3,os; p=os.path.join(os.environ['LOCALAPPDATA'],'Kestrel','data','kestrel.db'); c=sqlite3.connect(p); print(c.execute('select key,value from setting where key=?',('mcp.enabled',)).fetchall())"
+```
+
+4. If it shows `true`, turn it off:
+
+```
+python -c "import sqlite3,os; p=os.path.join(os.environ['LOCALAPPDATA'],'Kestrel','data','kestrel.db'); c=sqlite3.connect(p); c.execute('update setting set value=? where key=?',('false','mcp.enabled')); c.commit(); print(c.execute('select key,value from setting where key=?',('mcp.enabled',)).fetchall())"
+```
+
+5. Start Kestrel. Leave the MCP switch off until the fix ships.
+
+If you do not have Python, open `kestrel.db` in DB Browser for SQLite, open the `setting` table, and set the `value` of the row with key `mcp.enabled` to `false`. Editing `settings.yml` does not work, because the database setting overrides it.
+
+If step 3 shows no row, or anything other than `true`, stop and ask for help before changing anything.
+
+## What not to do
+Do not install `fastmcp` with pip, and do not copy its metadata folders into the app. The installed app ignores system Python packages, and a hand-copied folder may only move the failure to the next package.
+
+## Other systems
+macOS and Linux builds probably have the same fault (not yet confirmed). The database is at `~/Library/Application Support/Kestrel/data/kestrel.db` on macOS and `~/.local/share/kestrel/data/kestrel.db` on Linux.
+
+## Tracking
+Issues kestrelapp#130 (MCP cannot start in the packaged app) and kestrelapp#132 (startup failure).
