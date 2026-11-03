@@ -32,4 +32,4 @@ Do not install `fastmcp` with pip, and do not copy its metadata folders into the
 macOS and Linux builds probably have the same fault (not yet confirmed). The database is at `~/Library/Application Support/Kestrel/data/kestrel.db` on macOS and `~/.local/share/kestrel/data/kestrel.db` on Linux.
 
 ## Tracking
-Issues kestrelapp#130 (MCP cannot start in the packaged app) and kestrelapp#132 (startup failure).
+Issues [kestrelapp#130 MCP cannot start in the packaged app](https://github.com/distantsoil/Kestrelapp/issues/130)  and [kestrelapp#132 startup failure](https://github.com/distantsoil/Kestrelapp/issues/132).
