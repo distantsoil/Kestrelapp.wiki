@@ -8,7 +8,7 @@ The rules come from `CLAUDE.md`: tests are written alongside the code, never aft
 
 ## Layout
 
-The suite is flat. `tests/` holds 301 `test_*.py` modules with about 4,100 test functions, plus a few helpers:
+The suite is flat. `tests/` holds 383 `test_*.py` modules with about 5,300 test functions, plus a few helpers:
 
 | File | Purpose |
 |---|---|
@@ -53,7 +53,7 @@ The fixture builds the database by running the real Alembic chain (`migrate.run_
 
 ## No live endpoints
 
-HTTP is mocked at the transport. 58 test files import `respx`, and a couple use `httpx.MockTransport`. `respx.mock` raises when a request matches no registered route, so a test that accidentally reaches for the network fails instead of passing quietly. Nothing blocks sockets globally; the protection is that tests are written with mocks and reviewed for it.
+HTTP is mocked at the transport. 65 test files import `respx`, and a couple use `httpx.MockTransport`. `respx.mock` raises when a request matches no registered route, so a test that accidentally reaches for the network fails instead of passing quietly. Nothing blocks sockets globally; the protection is that tests are written with mocks and reviewed for it.
 
 An adapter test looks like this:
 
@@ -128,6 +128,8 @@ These tests each stop a specific mistake from shipping:
 | `tests/test_packaging.py`, `tests/test_notices.py` | A broken spec, installer script, workflow or license notice. See [Packaging and releases](Packaging-and-Releases). |
 | `tests/test_test_hygiene.py` | A test module that reads the clock at import time. The value freezes at collection and goes stale after midnight. |
 | `tests/test_queue.py`, `tests/test_queue_lock_retry.py` | Double leases, stale workers overwriting a re-leased task, and lock errors that should be retried. |
+| `tests/test_contracts.py` | A consent form that pre-ticks its `confirmed` field, an online POST route that does not refuse an unconfirmed post, or a route that serves or deletes a stored file path outside the documents folder. It scans every form and route in the repo, so a new one is covered as soon as it exists. |
+| `tests/test_browser_map.py` | A UI file under `kestrel/web` that no rule in `tests/browser_map.toml` maps to a browser test file, so the full check would select no browser test for it. |
 
 ### The outbound guard
 
@@ -145,7 +147,7 @@ Time-dependent tests compute dates inside the test function. One pipeline gate o
 
 A few tests render PDFs or drive the web UI through a real browser. In production Kestrel uses the Edge already on the machine (it does not bundle Chromium), so the tests try Edge first. If Edge is absent they fall back to a Chromium named by `KESTREL_BROWSER_PATH` or found in Playwright's browser folder (`tests/browser.py`). If there is none, they skip with a reason that starts "Browser unavailable".
 
-The UI tests, the `tests/test_*_browser.py` files and a few others that drive a page, are opt-in. Each skips unless `KESTREL_LIVE_BROWSER=1` is set. `scripts/check.py` does not set it, so a plain `check.py` run does not run them. Its skip summary lists them, and its browser warning leaves out the skips whose reason names `KESTREL_LIVE_BROWSER`. A passing `check.py` therefore says nothing about script, layout or motion. See the gates below.
+The UI tests, the `tests/test_*_browser.py` files and a few others that drive a page, are opt-in. Each skips unless `KESTREL_LIVE_BROWSER=1` is set. The main run of `scripts/check.py` does not set it, so those tests skip there. The full check sets it only for the browser files that map to the pages the branch touches. Its skip summary lists the rest, and its browser warning leaves out the skips whose reason names `KESTREL_LIVE_BROWSER`. A passing `--quick` or `--fast` run therefore says nothing about script, layout or motion, and a full check covers only the pages it touched. See the gates below.
 
 Other skips are environmental: POSIX-only tests skip on Windows, the Windows-only native load-order test skips elsewhere, and a few tests skip when `node` is not installed.
 
@@ -171,11 +173,11 @@ A change passes these in order. They are the project's QA workflow, and each cat
 | Gate | What it proves | When |
 |---|---|---|
 | 1. Unit and route tests next to the change | The rule the change implements, not just the code it happens to contain | Every change |
-| 2. `scripts/check.py` ends "Ready to push." | Lint, the whole non-browser suite and the repository guards | Before every push |
-| 3. Live browser tests for each page the change touches, with `KESTREL_LIVE_BROWSER=1` | Script, layout and motion in a real browser | Any template, CSS or JavaScript change |
+| 2. `scripts/check.py` ends "Ready to push." | Lint, static checks, the whole non-browser suite, the repository guards, the browser files for the pages the change touches, diff coverage and a red-first proof for fix commits | Before every push |
+| 3. Live browser tests for each page the change touches, with `KESTREL_LIVE_BROWSER=1` | Script, layout and motion in a real browser | Any template, CSS or JavaScript change. Gate 2 runs these for the pages it maps to the change, so run them by hand only to see the output |
 | 4. The full browser suite, every `tests/test_*_browser.py` with the same variable | Nothing elsewhere broke | A change to the shell, shared CSS or JavaScript, or anything every page loads |
 
-Gate 2 does not run the browser tests, which is why gate 3 exists: a page change can pass `check.py` and still break that page's own browser test. A gate that cannot pass in your environment (a real model, a live key, a browser) is reported as blocked with the exact command to run, never faked.
+Gate 2 runs the browser test files for the pages a change touches, so a page change that breaks its own browser test does not pass it. It runs no other browser files, which is why gate 4 exists. A gate that cannot pass in your environment (a real model, a live key, a browser) is reported as blocked with the exact command to run, never faked.
 
 ## Running the tests
 
@@ -188,22 +190,44 @@ uv run pytest -q -s tests/test_prompt_budgets.py -k table   # print the prompt b
 KESTREL_LIVE_BROWSER=1 uv run pytest -q tests/test_calibrate_browser.py   # one page, in a real browser
 ```
 
+Each test has a 60-second timeout (`timeout = 60` in `pyproject.toml`), and the browser test files have 180 seconds (`tests/conftest.py`). On Linux and macOS a timeout fails that one test. On Windows, pytest-timeout uses a method that stops the worker the test runs in.
+
 On Windows PowerShell, set the variable first: `$env:KESTREL_LIVE_BROWSER = "1"`. With the variable set, `scripts/check.py` includes the browser tests in the same run.
 
 ## `scripts/check.py`
 
-Run this before every push:
+Run this before every push. It has three tiers:
 
 ```bash
-uv run --extra dev python scripts/check.py                 # lint, then the full suite
-uv run --extra dev python scripts/check.py --quick         # lint, then only the packaging and notices guards
-uv run --extra dev python scripts/check.py --workers 0     # the same suite, serially
-uv run --extra dev python scripts/check.py --junitxml out.xml   # also write each outcome
+uv run --extra dev python scripts/check.py                     # the full check
+uv run --extra dev python scripts/check.py --fast              # quick, plus the whole suite (no coverage, no browser stage)
+uv run --extra dev python scripts/check.py --quick             # lint and static checks, then the packaging and notices guards
+uv run --extra dev python scripts/check.py --workers 0         # the full check, serially
+uv run --extra dev python scripts/check.py --junitxml out.xml  # also write each outcome
 ```
 
-It runs `ruff check .`, then `pytest -q -rs -p no:cacheprovider -n <workers> --dist worksteal --max-worker-restart 0`, with `KESTREL_HEADLESS=1` set as CI sets it, so a desktop session does not take the tray and browser paths. The suite runs in parallel with pytest-xdist. The worker count is `--workers N`, else `KESTREL_TEST_WORKERS`, else half the CPUs capped at 8 with a minimum of 1, and `0` runs serially. Each worker uses its own per-test data folder and OS-assigned loopback ports. The script prints the time each step took, and the first run on a machine is the way to learn how long it takes there.
+Every tier starts with `ruff check .`, then the static checks on what the branch changed:
 
-It stops at the first failure and prints "Not ready to push: fix the failure above first." On success it prints the skip summary and "Ready to push." If the working tree has uncommitted changes, it lists them and reminds you they are not in the push. `--quick` is for iterating and ends with "Quick checks passed; run the full check before pushing."
+- New pyright errors in the changed files, against the stored baseline (`scripts/pyright_baseline.json`).
+- `BLE001`, `S110`, `ASYNC` and `RUF006` lint on the changed lines.
+- The test floor: a test file may not lose asserts or tests, or gain skips, against the merge base.
+- Protected paths: the files that define the gates cannot change unless a commit on the branch carries the justification the gate requires.
+- Test quality: changed test lines that would pass without proving anything.
+
+After that:
+
+- `--quick` runs `tests/test_packaging.py` and `tests/test_notices.py`. It ends with "Quick checks passed; run the full check before pushing."
+- `--fast` runs the whole pytest suite in parallel, with no coverage and no browser stage. It ends with "Fast checks passed; run the full check before pushing."
+- The full check runs the whole suite with coverage, and then:
+  1. **Browser files for touched pages.** Each changed UI file is mapped to browser test files through `tests/browser_map.toml`. Those files run with `KESTREL_LIVE_BROWSER=1`, one at a time by default (`--browser-workers`), and each must have at least one passing test. A changed UI file that maps to no browser test file fails the check.
+  2. **Diff coverage.** At least 80 percent of the lines changed under `kestrel/` must be run by a test.
+  3. **Red-first proof.** A `fix:` commit that adds or changes tests must have those tests fail on the commit's parent.
+
+The full check needs a git base to compare against: the merge base with `origin/main`, or `main`. Without one it stops with "Not ready to push" and says why. `--quick` and `--fast` run without one and skip the comparisons that need it.
+
+Each failure names the rule, the file and line, and the fix. The script stops at the first failure and prints "Not ready to push: fix the failure above first." On success it prints the skip summary and "Ready to push." If the working tree has uncommitted changes, it lists them and reminds you they are not in the push.
+
+The tests run under pytest-xdist with `KESTREL_HEADLESS=1`, as CI sets it, so a desktop session does not take the tray and browser paths. The worker count is `--workers N`, else `KESTREL_TEST_WORKERS`, else half the CPUs capped at 8 with a minimum of 1, and `0` runs serially. Each worker uses its own per-test data folder and OS-assigned loopback ports. The script prints the time each step took, and the first run on a machine is the way to learn how long it takes there.
 
 To run it automatically, opt in once per clone:
 
@@ -231,6 +255,8 @@ Three working rules follow from this:
 - Compute dates inside the test.
 - If a test needs a real browser, use `tests/browser.py` so it skips with a reason `check.py` recognizes.
 - Test the behavior the spec states, not what the code happens to do.
+- A new UI file (a template, stylesheet or page script) needs a rule in `tests/browser_map.toml`. The full check fails for a changed UI file that no rule maps.
+- A `fix:` commit that adds or changes tests must have those tests fail on the commit's parent. The full check proves this for every such commit.
 
 Kestrel never submits an application, sends a message or acts on a third-party site for the user, so no test needs a live account or a real recipient, and none should ever add one.
 

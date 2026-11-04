@@ -12,7 +12,7 @@ The design follows hard rule 5 in `CLAUDE.md`: every unit of work is a task row,
 
 | Column | Meaning |
 |---|---|
-| `type` | What to do: `scrape`, `embed`, `t1`, `t2`, `t0_recheck`, `build_stories`, `interview_questions`, `title_suggestions`, `org_summary`, `org_research`, `org_contacts`, `follow_up`, `train_reranker`, `bench`, `ollama_pull`, `ollama_create`. [Architecture overview](Architecture-Overview#the-worker-the-task-table-and-resumability) says who creates and who handles each. |
+| `type` | What to do: `scrape`, `embed`, `t1`, `t2`, `t0_recheck`, `build_stories`, `interview_questions`, `title_suggestions`, `org_summary`, `org_research`, `org_contacts`, `follow_up`, `letter_draft`, `train_reranker`, `bench`, `ollama_pull`, `ollama_create`. [Architecture overview](Architecture-Overview#the-worker-the-task-table-and-resumability) says who creates and who handles each. |
 | `payload` | JSON, usually `{"opportunity_id": N}` or `{"source_id": N}`, plus flags such as `requested`, `model_override` or `lane`. |
 | `status` | `pending`, `leased`, `done`, `dead` or `cancelled`. |
 | `priority` | Higher runs first. Scoring tasks use `int(pre_score * 100)`, so the best Tier 0 survivors reach the models first. |
@@ -122,7 +122,7 @@ Each background task gets a done callback (`_log_task_failure`) so a task that d
 3. Re-check roles the rules set aside under an older profile (`recheck.drain`, below). Then run the Tier 0 sweep. It moves `new` roles to `t0_pass` or `t0_reject` and enqueues a `t1` task per survivor.
 4. Drain `embed`, then `t1`, then `t2`.
 5. Release the day's share of waiting lane tasks, if Kestrel is otherwise idle, and drain `t1` and `t2` once more (below). The lane now holds only rows from earlier versions.
-6. Unless paused, run the background drains, each after every tier has drained so none swaps a model under scoring: story builds (`build_stories`), likely interview questions (`interview_questions`), suggested titles (`maybe_request`, then `title_suggestions`), company summaries (`request_weekly`, then `org_summary`), company research and contacts (`org_research`, `org_contacts`), follow-up drafts (`follow_up`), then Model check (`bench`, see [Benchmarking](Benchmarking)).
+6. Unless paused, run the background drains, each after every tier has drained so none swaps a model under scoring: story builds (`build_stories`), likely interview questions (`interview_questions`), suggested titles (`maybe_request`, then `title_suggestions`), company summaries (`request_weekly`, then `org_summary`), company research and contacts (`org_research`, `org_contacts`), follow-up drafts (`follow_up`), cover letter and outline drafts (`letter_draft`, see [Document engine](Document-Engine)), then Model check (`bench`, see [Benchmarking](Benchmarking)).
 7. Check reranker drift (at most every 15 minutes, or after any Tier 1 work), run a liveness check at most hourly, and give the sorting-model training drain (`train_reranker`, see [Learning loop internals](Learning-Loop-Internals)) a turn.
 8. If nothing was done, wait five seconds, then go again.
 
@@ -164,6 +164,7 @@ Saving a profile change to anything the Tier 0 rules read queues a `t0_recheck` 
 - A switched-off track is a hold on tasks, not a deletion. Tasks for that track's sources and roles stay `pending` and are not claimable (`held_by_track` in `kestrel/queue/queue.py`), so switching the track back on resumes them. Tasks the operator explicitly requested (Score again, a retry) are never held.
 - Work that cannot go out right now is deferred, not failed (`TaskQueue.defer`). The worker defers a task when its online destination changed or was not confirmed ("held: online destination changed or was not confirmed"), when a lane task would reach an online model, and when a key is out of credit (`OutOfCredit`). Work that would run on a backend on credit hold is not leased at all (`_hold_exclusion`). A deferred task is excluded for the rest of that drain, so it is not leased again in a loop.
 - A crashed lane does not take the run down. `_gather_workers` awaits every sibling, counts the crash in the tier's error count, and lets the next tier run. The run is then reported as having errors instead of clean.
+- Letter drafts (`letter_draft`) are drained only by the web app's worker loop (`_worker_loop` in `kestrel/web/app.py`), not by `kestrel run` or `kestrel worker`. A draft whose confirmed model or destination changed is held. It stays `pending` with the message "held: online destination changed or was not confirmed" and is not leased again until the person confirms in the letter's panel. An online draft that stopped partway fails with a message asking the person to draft again, and is not run again by itself.
 
 ## Ollama parallelism settings
 

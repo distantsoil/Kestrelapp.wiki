@@ -6,7 +6,7 @@ This page covers two support tools: the preflight (also called doctor), which ch
 
 ## Preflight
 
-The code is `kestrel/doctor.py`. Each check adds a `CheckResult` with a name, a status (`PASS`, `WARN`, `FAIL` or `INFO`), a detail string, a remediation and a `blocking` flag. A check never raises. `DoctorReport.has_blocking_failure` is true only for a `FAIL` that is also marked blocking.
+The code is `kestrel/doctor.py`. Each check adds a `CheckResult` with a name, a status (`PASS`, `WARN`, `FAIL` or `INFO`), a detail string, a remediation and a `blocking` flag. A check never raises. When a check cannot run, its row says one of Kestrel's own sentences, chosen by the exception's type. It never shows the exception's class name or its text, which go to the log (`_why` in `kestrel/doctor.py` and `fixed_reason` in `kestrel/web/errors.py`). `DoctorReport.has_blocking_failure` is true only for a `FAIL` that is also marked blocking.
 
 ### Where it runs
 
@@ -18,7 +18,7 @@ The code is `kestrel/doctor.py`. Each check adds a `CheckResult` with a name, a 
 | Settings, Setup page "Verify" (`verify()` in `kestrel/services/setup_state.py`) | Full | Saved to `doctor_report.json` in the data folder |
 | `kestrel setup`, final step (`step_doctor`) | Full | Printed |
 
-Only Verify saves the report. The Setup page reads it back to say whether the models were verified, using the rows `num_ctx`, `needle`, `thinking off` and `schema honored`.
+On the Models page, the health check puts its technical detail under Show details. Only Verify saves the report. The Setup page reads it back to say whether the models were verified, using the rows `num_ctx`, `needle`, `thinking off` and `schema honored`.
 
 The desktop launch never blocks, by design: the operator needs the app open to fix things from inside it.
 

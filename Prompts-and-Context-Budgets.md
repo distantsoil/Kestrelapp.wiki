@@ -31,14 +31,14 @@ repair_max_tokens: 600
 
 `load_prompt()` returns a `PromptSpec` with the id, version, tier, temperature, `max_tokens`, system and user text, the Pydantic model for the reply, and two optional hints. `reasoning` is a hint for hosted reasoning models (`resume_assess`, `resume_outline`, `resume_role`, `variant_suggest`, `interview_questions`, `title_suggest` and `org_summary` set it). `repair_max_tokens` is the output budget for the repair call after a looping reply. `{GLOBAL_RULES}` in the system text is replaced with `_global_rules.md`, which tells the model to return one JSON object, never invent a field, and express doubt through the confidence fields.
 
-The registry is `SCHEMA_BY_VERSION` in `kestrel/llm/schemas.py`. It maps 25 version strings to Pydantic models, and `PromptSpec.model_cls` comes from it. A prompt file with no entry there has no schema and cannot run.
+The registry is `SCHEMA_BY_VERSION` in `kestrel/llm/schemas.py`. It maps 36 version strings to Pydantic models, and `PromptSpec.model_cls` comes from it. A prompt file with no entry there has no schema and cannot run.
 
 | ID | Version | Tier | `max_tokens` |
 |---|---|---|---|
 | P1, P1C | `triage/v2`, `triage_consulting/v2` | tier1 | 300, 350 |
 | P2, P2C | `evaluate/v2`, `evaluate_consulting/v2` | tier2 | 4000 |
 | P3 | `doc_select/v1` | docsel | 1500 |
-| P4, P4C | `cover/v1`, `engagement_outline/v1` | tier3 | 1200, 2500 |
+| P4, P4C | `cover/v3`, `engagement_outline/v3` | tier3 | 1200, 2500 |
 | P5, P6, P11 | `research/v1`, `contacts/v1`, `negotiate/v1` | tier3 | 2000, 2000, 2500 |
 | P7a, P7b, P7c | `resume_outline/v1`, `resume_role/v1`, `variant_suggest/v1` | docsel | 3000, 3000, 1500 |
 | P8, P9, P12, P13 | `story_consolidate/v1`, `mock_critique/v1`, `analytics_summary/v1`, `resume_assess/v1` | tier2 | 3000, 1500, 1200, 2500 |
@@ -46,7 +46,7 @@ The registry is `SCHEMA_BY_VERSION` in `kestrel/llm/schemas.py`. It maps 25 vers
 | P14, P15, P16 | `interview_questions/v1`, `title_suggest/v1`, `org_summary/v1` | tier2 | 2500, 1500, 900 |
 | P17 | `follow_up/v1` | tier3 | 800 |
 
-P14 writes the likely interview questions when a role is marked Applied, P15 proposes target titles for the operator to accept or dismiss, P16 writes the sourced company summary, and P17 drafts a follow-up note for the operator to review and copy. The callers read the current version from a small map: `pipeline/tier1.py` and `pipeline/tier2.py` hold `{"employment": "triage/v2", ...}` and `{"employment": "evaluate/v2", ...}` for both tracks.
+P14 writes the likely interview questions when a role is marked Applied, P15 proposes target titles for the operator to accept or dismiss, P16 writes the sourced company summary, and P17 drafts a follow-up note for the operator to review and copy. P4 writes a cover letter or engagement outline in the first person (`cover/v3` and `engagement_outline/v3`). The older versions stay in the registry for stored rows. The callers read the current version from a small map: `pipeline/tier1.py` and `pipeline/tier2.py` hold `{"employment": "triage/v2", ...}` and `{"employment": "evaluate/v2", ...}` for both tracks.
 
 The registry also keeps three `v1` entries whose files are still shipped: `triage/v1`, `triage_consulting/v1` and `evaluate/v1`. They are no longer called by the pipeline. The comment in `kestrel/llm/schemas.py` says they stay runnable so Model check can compare a model against the version before the current one, and because an older evaluation row names its prompt version. `evaluate_consulting/v1` is not kept: P2C v2 added a required field the old output lacks.
 

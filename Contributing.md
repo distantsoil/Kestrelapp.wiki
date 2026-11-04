@@ -53,18 +53,21 @@ uv run kestrel bench --help      # compare models on the gold set
 One script runs what CI runs (`scripts/check.py`). Run it before every push.
 
 ```bash
-uv run --extra dev python scripts/check.py           # lint plus the full suite
-uv run --extra dev python scripts/check.py --quick   # lint plus the packaging and notices tests
-uv run --extra dev python scripts/check.py --workers 0   # the same suite, serially
+uv run --extra dev python scripts/check.py           # the full check, before a push
+uv run --extra dev python scripts/check.py --fast    # lint, static checks and the whole suite, no coverage or browser stage
+uv run --extra dev python scripts/check.py --quick   # lint, static checks and the packaging and notices tests
+uv run --extra dev python scripts/check.py --workers 0   # the full check, serially
 ```
 
 The script does this, in order, and stops at the first failure:
 
 1. `ruff check .`
-2. `pytest -q -rs -p no:cacheprovider -n <workers> --dist worksteal --max-worker-restart 0` with `KESTREL_HEADLESS=1` set, which is the same environment CI uses. The suite runs in parallel with pytest-xdist. `<workers>` is `--workers N`, else `KESTREL_TEST_WORKERS`, else half the CPUs capped at 8 with a minimum of 1, and `--workers 0` runs serially. The full suite includes the workflow, installer-script, third-party-notice and outbound-call guards (`tests/test_packaging.py`, `tests/test_notices.py` and `tests/test_outbound_inventory.py`).
-3. A skip report. If browser tests were skipped because no browser was found, it warns that the UI and PDF gates did not run. The opt-in UI tests, gated by `KESTREL_LIVE_BROWSER=1`, are listed in the report but not warned about.
+2. The static checks on the branch's changes: new pyright errors in changed files, changed-line lint, the test floor, protected paths and test quality. [Testing](Testing) lists each rule.
+3. `pytest -q -rs -p no:cacheprovider -n <workers> --dist worksteal --max-worker-restart 0` with `KESTREL_HEADLESS=1` set, which is the same environment CI uses. The suite runs in parallel with pytest-xdist. `<workers>` is `--workers N`, else `KESTREL_TEST_WORKERS`, else half the CPUs capped at 8 with a minimum of 1, and `--workers 0` runs serially. The full suite includes the workflow, installer-script, third-party-notice and outbound-call guards (`tests/test_packaging.py`, `tests/test_notices.py` and `tests/test_outbound_inventory.py`).
+4. A skip report. If browser tests were skipped because no browser was found, it warns that the UI and PDF gates did not run. The opt-in UI tests, gated by `KESTREL_LIVE_BROWSER=1`, are listed in the report but not warned about.
+5. The full check only: the browser test files for the pages the branch touches, diff coverage of at least 80 percent for changed lines under `kestrel/`, and a red-first proof for each `fix:` commit that changes tests.
 
-It ends with "Ready to push." when everything passed. `--quick` is for iterating and only runs `tests/test_packaging.py` and `tests/test_notices.py` after lint. The script runs `ruff check` only; it does not run `ruff format`. The ruff settings are in `pyproject.toml`: line length 100, target Python 3.12, rule groups `E`, `F`, `I`, `UP`, `B` and `W`.
+It ends with "Ready to push." when everything passed. `--quick` and `--fast` are for iterating, and each ends with a line that says to run the full check before pushing. The script runs `ruff check` only; it does not run `ruff format`. The ruff settings are in `pyproject.toml`: line length 100, target Python 3.12, rule groups `E`, `F`, `I`, `UP`, `B` and `W`.
 
 To make `git push` run the full check automatically, opt in once per clone:
 
@@ -74,7 +77,7 @@ git config core.hooksPath .githooks
 
 The hook is `.githooks/pre-push`. `git push --no-verify` skips it, and the hook's own comment reserves that for emergencies.
 
-`check.py` does not run the UI tests that need a real browser. If you changed a template, a stylesheet or a page script, also run that page's tests with `KESTREL_LIVE_BROWSER=1`, and the whole `tests/test_*_browser.py` set when the change touches the shell or anything every page loads. [Testing](Testing) lists the gates in order.
+The full check runs the browser tests for the pages your branch touches. To run one page's tests by hand, use `KESTREL_LIVE_BROWSER=1` with that page's `tests/test_*_browser.py` file, and the whole set when the change touches the shell or anything every page loads. [Testing](Testing) lists the gates in order.
 
 ## Tests and fixtures
 
@@ -93,7 +96,7 @@ Conventions the suite relies on:
 - Fake the model, not the pipeline. `tests/pipeline_fakes.py` is a deterministic fake LLM that returns schema-valid or deliberately invalid JSON depending on a marker such as `[KILL]` or `[QUAR1]` in the opportunity text.
 - Do not read the clock at import time in a test module. `tests/test_test_hygiene.py` fails if you do.
 - An unhandled exception in a background thread fails the test (`filterwarnings` in `pyproject.toml`).
-- Tests that need a real browser skip themselves when none is found. `scripts/check.py` prints every skip reason. The UI tests that drive a page (`tests/test_*_browser.py` and a few others) run only with `KESTREL_LIVE_BROWSER=1`. Use the helpers in `tests/browser.py` (launch, `wait_for_layout`, the page leak test) rather than launching Playwright yourself.
+- Tests that need a real browser skip themselves when none is found. `scripts/check.py` prints every skip reason. The UI tests that drive a page (`tests/test_*_browser.py` and a few others) run only with `KESTREL_LIVE_BROWSER=1`, which the full check sets for the files of the pages a branch touches. Use the helpers in `tests/browser.py` (launch, `wait_for_layout`, the page leak test) rather than launching Playwright yourself.
 - A new page script starts nothing at top level and passes the page leak test. See [Adding a page](Adding-a-Page).
 - A new web address in the shipped code goes in the host index of `docs/OUTBOUND-CALLS.md` in the same change, or `tests/test_outbound_inventory.py` fails.
 

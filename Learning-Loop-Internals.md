@@ -139,6 +139,8 @@ uncertainty = 0.40 * proximity + 0.25 * divergence + 0.20 * novelty + 0.15 * rec
 - novelty: 1 minus the highest cosine similarity to any labeled example, or 0.5 when nothing can be compared.
 - recency: falls to zero over 90 days since first seen.
 
+Only one role from each duplicate group is ranked: its canonical copy, or the lowest id when no copy is canonical. Ties in the uncertainty score sort by id.
+
 The spec's fifth component, reranker prediction variance, is deliberately not implemented. The docstring notes that the gradient-boosted model exposes no per-tree variance. The page and `GET /api/learning/queue` return the top 10.
 
 ## Drift

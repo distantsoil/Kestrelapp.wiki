@@ -163,6 +163,7 @@ Every unit of background work is a row in the `task` table (`Task` in `db/models
 | `org_summary` | opening or following a company, Refresh, weekly | `research/org_summary.py` |
 | `org_research`, `org_contacts` | the research buttons on a role | `research/jobs.py` |
 | `follow_up` | a follow-up draft asked for on the Applications board | `services/follow_up.py` |
+| `letter_draft` | a cover letter or engagement outline asked for on a role | `docs/letter_task.py`, drained by `run_letter_drafts` in `web/pages/role.py` |
 | `train_reranker` | Calibrate's train button, or 50 more rated roles | `learning/training.py` |
 | `bench` | Check my models | `bench/check.py` (see [Benchmarking](Benchmarking)) |
 | `ollama_pull`, `ollama_create` | the Setup page | `services/model_tasks.py`, on its own loop beside the worker |

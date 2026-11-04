@@ -130,7 +130,7 @@ How a layout looks is separate, in `kestrel/docs/styles.py`:
 
 Confidential mode swaps the marked current employer for its "show it as" text in bullets, titles, context lines, summary, skills, header free text and optional sections, at render time only. Stored text is never changed. The web path and the CLI both OR `settings.confidential_mode` into `redact_orgs`.
 
-Cover letters and engagement outlines (`kestrel/docs/letters.py`) are the one place generated prose is allowed. They are drafts the operator copies out. Kestrel does not send them.
+Cover letters and engagement outlines (`kestrel/docs/letters.py`) are the one place generated prose is allowed. They are drafts the operator copies out or downloads as a PDF. Kestrel does not send them. A cover letter is written in the first person (`cover/v3`) and opens "Dear Hiring Team,". The closing, "Sincerely," and the operator's name are added by code, so the name never goes to an online model. Anything in a draft that the notes do not support is marked for the operator to check. Each draft is a `letter_draft` task, so one in progress survives a restart (see [Task queue and concurrency](Task-Queue-and-Concurrency)). An online draft needs the ticked confirmation first (see [Security and privacy model](Security-and-Privacy-Model)).
 
 ## Testing
 
