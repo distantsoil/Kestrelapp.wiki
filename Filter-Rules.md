@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Filter rules
 
@@ -100,7 +100,7 @@ Every helper lives in `kestrel/rules/helpers.py` and is registered by name in `b
 
 Every helper is null-safe. A `None` in gives the safe answer out: False for predicates, the 999999 sentinel for `age_days`. Note what that means for `age_days(opp.date_posted) <= 3`: a missing date reads as very old, so the `fresh` bonus does not apply, and the `stale` blocker has its own `is not None` guard for the same reason.
 
-`anti_title` uses strict `title_contains_any`, so it never widens. The near-title helpers (decision `D-TTL-1` in code comments) are for soft signals only, because a wider match in a blocker rejects more roles. If your `filters.yml` was seeded before near titles existed, `_upgrade_shipped_soft()` rewrites the two untouched `title_exact` and `title_contains` lines at load time. Edited rules and all hard blockers are read as written.
+`anti_title` uses strict `title_contains_any`, so it never widens. The near-title helpers are for soft signals only, because a wider match in a blocker rejects more roles. If your `filters.yml` was seeded before near titles existed, `_upgrade_shipped_soft()` rewrites the two untouched `title_exact` and `title_contains` lines at load time. Edited rules and all hard blockers are read as written.
 
 `geo_allows` (`geo_evaluate()` in `kestrel/rules/helpers.py`) works in order:
 

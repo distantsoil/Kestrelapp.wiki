@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Testing
 
@@ -8,7 +8,7 @@ The rules come from `CLAUDE.md`: tests are written alongside the code, never aft
 
 ## Layout
 
-The suite is flat. `tests/` holds 383 `test_*.py` modules with about 5,300 test functions, plus a few helpers:
+The suite is flat. `tests/` holds 474 `test_*.py` modules with about 6,700 test functions, plus a few helpers:
 
 | File | Purpose |
 |---|---|
@@ -34,6 +34,7 @@ Modules are named for the feature they cover: `test_queue.py`, `test_greenhouse_
 - **NullPool for the database engine.** Production uses one event loop for the life of the process. Tests start many short loops, and a pooled aiosqlite connection that outlives its loop breaks the next test. See [Database schema](Database-Schema).
 - **No provider keys from the host.** Hosted-provider key variables are removed from the environment, and the `.env` key store is cleared, so a developer's real key cannot change what a page renders.
 - **A loopback test client.** The app validates the `Host` header and treats non-loopback peers as unauthenticated. `TestClient` is patched to present itself as `127.0.0.1`. The comment in `conftest.py` calls this a harness fix, not a relaxed assertion: tests of the guards pass an explicit host or `client=` and still override it.
+- **Free ports, never the ladder.** The app's own server prefers the ports 8765 to 8774 (`PORT_LADDER` in `kestrel/web/serve.py`) so the browser extension can find it. A test that needs a server calls `bind_free_port(ladder=False)`, which goes straight to an ephemeral port, so concurrent test servers never contend for a rung and a Kestrel running on the developer's machine is never in the way. The one test that checks the ladder behavior reserves a synthetic ladder of its own.
 - **No first-run redirect, reset status caches, worker unpaused.** Each undoes process-global state a test might have changed.
 
 ### The `sm` fixture
@@ -53,7 +54,7 @@ The fixture builds the database by running the real Alembic chain (`migrate.run_
 
 ## No live endpoints
 
-HTTP is mocked at the transport. 65 test files import `respx`, and a couple use `httpx.MockTransport`. `respx.mock` raises when a request matches no registered route, so a test that accidentally reaches for the network fails instead of passing quietly. Nothing blocks sockets globally; the protection is that tests are written with mocks and reviewed for it.
+HTTP is mocked at the transport. 75 test files import `respx`, and a couple use `httpx.MockTransport`. `respx.mock` raises when a request matches no registered route, so a test that accidentally reaches for the network fails instead of passing quietly. Nothing blocks sockets globally; the protection is that tests are written with mocks and reviewed for it.
 
 An adapter test looks like this:
 
@@ -126,7 +127,8 @@ These tests each stop a specific mistake from shipping:
 | `tests/test_static_cache.py` | A template that links a static file without its build version (`?v=`), versioned files not served as immutable, and an offline cache not named for the build. |
 | `tests/test_page_lifecycle_g1.py` | For About, Analytics, Help, Calibrate, Models and Model check: a page that does not name itself, loads its script before the shared UI script, or whose script calls `addEventListener`, a timer, an observer or `history` methods directly instead of through the page lifecycle. It reads the rendered pages and the scripts as text, so it needs no browser. The live leak test is in each page's `*_browser.py` file. See [Adding a page](Adding-a-Page). |
 | `tests/test_packaging.py`, `tests/test_notices.py` | A broken spec, installer script, workflow or license notice. See [Packaging and releases](Packaging-and-Releases). |
-| `tests/test_test_hygiene.py` | A test module that reads the clock at import time. The value freezes at collection and goes stale after midnight. |
+| `tests/test_test_hygiene.py` | A test module that reads the clock at import time (the value freezes at collection and goes stale after midnight), and a test that seeds a row at "now minus a few minutes" outside `tests/clock_seed.py`, which fails for the first minutes of every day or month. |
+| `tests/test_clock_boundaries.py` | Opt-in with `KESTREL_BOUNDARY=1`, which the full check sets and `--quick`, `--fast` and CI leave off. Re-runs the "today" and "this month" modules in a child pytest with the clock frozen a few minutes past local midnight and past midnight UTC on the 1st (`tests/boundary_clock.py`). |
 | `tests/test_queue.py`, `tests/test_queue_lock_retry.py` | Double leases, stale workers overwriting a re-leased task, and lock errors that should be retried. |
 | `tests/test_contracts.py` | A consent form that pre-ticks its `confirmed` field, an online POST route that does not refuse an unconfirmed post, or a route that serves or deletes a stored file path outside the documents folder. It scans every form and route in the repo, so a new one is covered as soon as it exists. |
 | `tests/test_browser_map.py` | A UI file under `kestrel/web` that no rule in `tests/browser_map.toml` maps to a browser test file, so the full check would select no browser test for it. |
@@ -221,7 +223,8 @@ After that:
 - The full check runs the whole suite with coverage, and then:
   1. **Browser files for touched pages.** Each changed UI file is mapped to browser test files through `tests/browser_map.toml`. Those files run with `KESTREL_LIVE_BROWSER=1`, one at a time by default (`--browser-workers`), and each must have at least one passing test. A changed UI file that maps to no browser test file fails the check.
   2. **Diff coverage.** At least 80 percent of the lines changed under `kestrel/` must be run by a test.
-  3. **Red-first proof.** A `fix:` commit that adds or changes tests must have those tests fail on the commit's parent.
+  3. **The midnight run.** The "today" and "this month" test modules run again with the clock frozen a few minutes past midnight (`tests/test_clock_boundaries.py`).
+  4. **Red-first proof.** A `fix:` commit that adds or changes tests must have those tests fail on the commit's parent.
 
 The full check needs a git base to compare against: the merge base with `origin/main`, or `main`. Without one it stops with "Not ready to push" and says why. `--quick` and `--fast` run without one and skip the comparisons that need it.
 
@@ -252,7 +255,11 @@ Three working rules follow from this:
 - Put it in the module for the feature, or add a `test_<feature>.py`.
 - Use `sm` for anything that touches the database, and `respx` for anything that touches HTTP.
 - Use `FakeLLM`, or a stub with the same `.complete()` signature, for anything that would call a model.
-- Compute dates inside the test.
+- Compute dates inside the test, and never read the clock at module level. Patch a module's own clock alias, not the global clock.
+- Seed "minutes ago" rows through `tests/clock_seed.py` (`ago_within` and its helpers). A row at now minus five minutes, counted as "today", fails in the first five minutes after midnight; the helper keeps the row inside the period the test checks, so the test stays correct just after midnight and on the 1st.
+- Take a free port from `bind_free_port(ladder=False)`; never listen on one of 8765 to 8774.
+- Set every precondition the test asserts on. Never rely on test order, on another test's leftovers or on a shared seed.
+- Tests are exported with the public source: use invented text only.
 - If a test needs a real browser, use `tests/browser.py` so it skips with a reason `check.py` recognizes.
 - Test the behavior the spec states, not what the code happens to do.
 - A new UI file (a template, stylesheet or page script) needs a rule in `tests/browser_map.toml`. The full check fails for a changed UI file that no rule maps.

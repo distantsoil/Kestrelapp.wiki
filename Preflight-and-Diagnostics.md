@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Preflight and diagnostics
 
@@ -36,6 +36,7 @@ The desktop launch never blocks, by design: the operator needs the app open to f
    - Model fit (WARN, never FAIL). Compares weights plus about 20 percent and 1 GB of cache headroom against detected memory.
    - `num_ctx` per tier (blocking). See below.
    - Needle test, thinking off, and schema honored (full mode only).
+   - Local AI checks, which only read: nothing is sent and nothing is changed. Each is its own row, and a check that cannot run says "unverified" and is never a pass. They are the backend address (WARN when the local backend is not on this computer), Ollama's cloud features (reported as "not seen turned off" when the setting cannot be seen, because Kestrel can read Ollama's settings file and its own environment but not the environment Ollama was started with), installed models with a `-cloud` tag (WARN, because their prompts go to Ollama's servers), the model digests compared with the tested catalog (a moved tag warns, a tag not in the catalog is unknown), and a connection spot check. The spot check lists the remote address of each connection Ollama's server and model runners hold while the model probes run; the Ollama tray app, which checks for its own updates, is left out. `--quick` skips it. In every mode an observed address is written as "a public address: <redacted>" with no address or port, and IPv6 addresses are written in brackets.
 6. **In-process embeddings**, when the embed tier uses the bundled CPU model. WARN when files are missing or the model id does not match.
 7. **Browser (PDF).** Which browser the render ladder will use. WARN, never FAIL, because everything except PDF output works without one. See [Document engine](Document-Engine).
 8. **OLLAMA_NUM_PARALLEL and OLLAMA_KEEP_ALIVE.** WARN when `OLLAMA_NUM_PARALLEL` is below the largest configured concurrency, or `OLLAMA_KEEP_ALIVE` is unset.
@@ -98,6 +99,7 @@ Metadata can lie, so `_check_needle()` measures. It runs once per unique derived
 
 - The code is returned: PASS.
 - The code is missing: blocking FAIL, "effective context is below N; rebuild with a larger num_ctx".
+- The reply is empty, or runs on at length without the code: WARN, not FAIL, with "context not verified". An empty reply means the model was not ready yet. A model that talks before it answers says nothing about its window, so waiting will not help; the remediation is an instruct build that answers briefly, not a thinking build.
 - The call times out: WARN, not FAIL. A timeout shows the model was cold, not that its window is short. The remediation is to rerun with the model warm or set `OLLAMA_KEEP_ALIVE=2h`. Without this rule the same machine would pass or fail depending on whether the weights happened to be loaded.
 
 ### Related probes

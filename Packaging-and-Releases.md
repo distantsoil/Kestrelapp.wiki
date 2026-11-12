@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Packaging and releases
 
@@ -112,7 +112,7 @@ The public repository has immutable releases: a published release takes no more 
 
 ## Version numbers
 
-Kestrel uses semantic versioning (`MAJOR.MINOR.PATCH`). While the major number is 0, any minor release may change behavior, so read the notes before updating. Release candidates such as `0.8.0-rc.1` are never offered as updates: the update checker reads only `latest.json`, and the feed builder refuses a hyphenated version (`scripts/build_latest_json.py`) and the `website` job skips such a tag. The user-facing explanation is at [kestrelapp.co/docs/versions](https://kestrelapp.co/docs/versions).
+A version is three plain numbers, `MAJOR.MINOR.PATCH`, with no leading zero in any of them. Within a milestone, small steps count up by one and a feature step jumps to the next ten, so the sequence runs 0.8.0, 0.8.1, 0.8.10, and the third number is compared as a number, not as text. While the major number is 0, any minor release may change behavior, so read the notes before updating. Release candidates such as `0.8.0-rc.1` are never offered as updates: the update checker reads only `latest.json`, and the feed builder refuses a hyphenated version (`scripts/build_latest_json.py`) and the `website` job skips such a tag. The user-facing explanation is at [kestrelapp.co/docs/versions](https://kestrelapp.co/docs/versions).
 
 ### Signing
 

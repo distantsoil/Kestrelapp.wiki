@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # CLI reference
 
@@ -304,7 +304,7 @@ There is no stage filter.
 
 `backup [--out DIR]` writes a timestamped zip containing a consistent copy of the database, the YAML config and the generated documents and prep packs. It never contains `.env` or the LAN shared key, so API keys and that secret are not in a backup (`kestrel/services/backup.py`). Without `--out` the zip goes to the data folder.
 
-`restore PATH` validates the whole zip before touching anything, snapshots the current database to `kestrel.db.pre-restore-<UTC>`, restores, then runs migrations so a backup from an older version is upgraded. If the app is running it exits 2 and tells you to restore from Settings or quit first. A rejected zip exits 1.
+`restore PATH` reads every entry of the zip before touching anything, snapshots the current database to `kestrel.db.pre-restore-<UTC>`, then imports the backup's rows into a fresh database built from Kestrel's own migrations, so a backup from an older version is upgraded. See [Security and privacy model](Security-and-Privacy-Model#restore). If the app is running it exits 2 and tells you to restore from Settings or quit first. A rejected zip exits 1. If the database was restored but a later part (the config files or documents) was not, it prints "Restore partly complete.", names the parts and exits 1.
 
 ### `kestrel serve`
 

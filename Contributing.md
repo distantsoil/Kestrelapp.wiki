@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Contributing
 
@@ -135,7 +135,7 @@ If you change a prompt, regenerate the budget tables with `uv run pytest -q -s -
 
 - Use conventional-commit prefixes: `feat:`, `fix:`, `test:`, `chore:` (`CLAUDE.md`).
 - Commit a coherent unit of work, with its tests. Do not push work in progress.
-- Record any assumption you made in the pull request description, along with the alternative you rejected. The maintainer's private decision log is not in the repository, though code comments cite its IDs (for example `D-CI-1`).
+- Record any assumption you made in the pull request description, along with the alternative you rejected. The maintainer's private decision log is not in the repository, though code comments cite its IDs. Treat them as pointers to a private note, not as something to look up or copy into public text.
 - If a check cannot pass in your environment (no GPU, no Ollama, no Edge), say exactly which command to run locally and mark the item `BLOCKED` in the description, noting that it requires a local run. Do not claim a gate passed that you could not run.
 - Windows-only behavior is the one thing only the Windows CI job can prove. Say so in the pull request.
 - User-visible changes belong in `CHANGELOG.md`, which has an `[Unreleased]` section at the top. Entries are plain and written for the person using the app: no pull request numbers, commit hashes, branch names or repository paths (`docs/RELEASING.md`).

@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Security and privacy model
 
@@ -28,7 +28,7 @@ Kestrel has no account, telemetry, analytics or crash-reporting code. The web UI
 | Notifications | Only if you set an ntfy topic or a webhook URL. | The notification title and body. Confidential mode redacts the employer first. |
 | Model downloads | When you set up local models. | Kestrel asks your local Ollama to pull or build a model (`/api/pull`, `/api/create` in `kestrel/services/model_tasks.py`). The download itself is Ollama's. |
 
-Local model traffic goes to Ollama on `127.0.0.1:11434`. A source sees your IP address and the User-Agent, and, for the keyed sources above, the key or email that source requires.
+Local model traffic goes to Ollama on `127.0.0.1:11434`. A model server on another computer on your home or office network (an Ollama, oMLX, vLLM or llama.cpp server added on the Models page, `kestrel/services/lan_servers.py`) is treated as local: it needs neither Hosted mode nor the ask-first dialog, because it never leaves your network. Where a server runs is decided from its literal IP address with no name lookup, so a host name or an address on the internet is still online whatever a settings file says. Calls to local and home-network models ignore system proxy settings. A source sees your IP address and the User-Agent, and, for the keyed sources above, the key or email that source requires.
 
 ### The outbound-call inventory
 
@@ -57,11 +57,12 @@ Some calls skip Kestrel's own User-Agent or its `robots.txt` check. Each is deli
 - **Indeed and Glassdoor, through JobSpy.** The JobSpy library makes these requests with its own headers. It presents itself as a web browser, and as Indeed's phone app for Indeed. Kestrel's User-Agent is not on them, and `robots.txt` is not checked.
 - **Public job-board APIs.** The adapters for Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Rippling, ADP and Paylocity call documented public JSON endpoints and do not check `robots.txt`.
 - **Keyed APIs.** Adzuna, RemoteRocketship and SAM.gov are called with the person's own key and no `robots.txt` check. Adzuna's API terms allow a personal job search, and that skip is scoped to the one API call; Kestrel never reads Adzuna's website. RemoteRocketship's employer pages are read with the check on.
+- **Two documented public APIs.** Remotive's robots.txt disallows `/api/*` as a crawler rule, but Remotive publishes the API for scripts and its terms set the use, so that one call skips the check and is held to 4 fetches a local day, counted in the database. The official Hacker News API (`hn_hiring`) allows only `.json` addresses through a wildcard Kestrel's check cannot read, so Kestrel requests only `.json` addresses and never a news.ycombinator.com page. Neither exception covers the site's pages.
 - **SEC EDGAR.** EDGAR's own fair-access rules apply instead: a contact address in the User-Agent and at most 10 requests a second.
 - **RSS and Atom feeds the person adds.** Read without a `robots.txt` check. The address is fetched with `public_only=True`, so a feed cannot reach a private network.
 - **A Greenhouse short link.** A `grnh.se` link is followed one hop, with redirects off, to learn which board it points at. That one request does not check `robots.txt`, and Kestrel makes at most 20 of them a run.
 
-These reads are checked against `robots.txt` first, and a disallow stops the read: a careers page or job feed the person pastes, a role added by its address, the "still open" re-check of saved roles, a company's own site read for research, portfolio pages, and the Workable, Recruitee, Teamtailor, Personio, Breezy HR, Himalayas, We Work Remotely and USAJobs adapters. Because `check_robots` defaults to false, an adapter or reader that reads a page has to opt in. See [Adding a job board adapter](Adding-a-Job-Board-Adapter) for the per-platform notes.
+These reads are checked against `robots.txt` first, and a disallow stops the read: a careers page or job feed the person pastes, a role added by its address, the "still open" re-check of saved roles, a company's own site read for research, portfolio pages, and the Workable, Recruitee, Teamtailor, Personio, Breezy HR, Jobvite, Himalayas, We Work Remotely, Arbeitnow, Jobicy, 4 Day Week and USAJobs adapters. Because `check_robots` defaults to false, an adapter or reader that reads a page has to opt in. See [Adding a job board adapter](Adding-a-Job-Board-Adapter) for the per-platform notes.
 
 ### Hosted mode
 
@@ -115,9 +116,21 @@ The data-home `.env` is the only place an API key may live. Keys never go in cod
 
 The backup zip is a snapshot of the rest of the database, so it still holds your documents, contacts and stored settings. Treat backup files as sensitive.
 
+## Restore
+
+A backup is treated as input from outside, even when you made it. The restore code is `kestrel/services/backup.py`; [SECURITY_MODEL.md](https://github.com/distantsoil/Kestrelapp/blob/main/SECURITY_MODEL.md) in the repository states the full rules and what enforces each one. The design:
+
+- **Restore is an import, not a file swap.** Kestrel never installs the backup's database file. It reads the backup's database, brings an older one up to the current schema on a private copy (a newer one is refused), and builds a fresh database from its own migrations. Rows are then copied in from an allowlist of tables (`RESTORED_TABLES`) and, within each, only the columns Kestrel's own schema has. Anything else the backup's database holds is left behind and counted in the result message.
+- **The task queue is not restored.** Waiting background work does not come back from a backup, so a backup cannot start a download, choose a model for a run or release something that waits for your confirmation. The one exception is the newest finished follow-up draft per application, kept as read-only history.
+- **The computer's own settings stay.** Where models run, keys, the model servers, notification and search destinations, Hosted mode and its accepted disclosure, MCP and update switches, Confidential mode and the shared key are decided by this computer. The restore keeps them and merges only the rest. A box on the restore sheet, off by default, also brings the backup's AI and connection settings, and the sheet first lists the values it would set.
+- **The pre-restore check reads every entry.** Before anything is stopped, the Settings restore runs the same checks the restore runs, in a temporary folder, reading every file the restore would read to its end. A backup that fails any read is refused while everything is still running. Only archive entries stored or compressed with the methods Kestrel itself writes are read.
+- **Stored file paths are confined.** A path in a restored row that cannot be tied to the documents or prep packs folder is cleared, and generated documents are written only into those folders.
+- **Saved model files are not trusted.** Reranker files are signed under a per-install key that never travels in a backup, so a restored model file does not verify until it is retrained on this computer.
+- **Work is stopped first, and a failure is reported as it happened.** Restore and reset stop the worker and the online lane with the same bounded logic as Quit, and start them again afterwards. If a part after the database fails, the message says the database was restored and names the parts that were not.
+
 ## Error messages
 
-Exception text can carry a file path, a URL or a key, so pages no longer show it. `plain_error` in `kestrel/web/errors.py` maps an exception to a short safe reason (for example "permission was denied" or "the file was not found"), or to the exception class name plus a pointer to the log. The caller logs the real exception with context through `structlog`. Restore and backup errors follow the same rule (D-SEC-1 in code comments). Text you type into a form and that a page echoes back is HTML-escaped, which `tests/test_security_escaping.py` checks. A new handler that returns an error to a page should call `plain_error` and log the original.
+Exception text can carry a file path, a URL or a key, so pages no longer show it. `plain_error` in `kestrel/web/errors.py` maps an exception to a short safe reason (for example "permission was denied" or "the file was not found"), or to one fixed sentence that points to the log. The exception's type and text are never shown. The caller logs the real exception with context through `structlog`. Restore and backup errors follow the same rule. Text you type into a form and that a page echoes back is HTML-escaped, which `tests/test_security_escaping.py` checks. A new handler that returns an error to a page should call `plain_error` and log the original.
 
 ## The diagnostics bundle
 
@@ -150,7 +163,11 @@ The web app and REST API listen on loopback (`127.0.0.1`) by default. The deskto
 | Extension key | Another installed browser extension that has a localhost permission | A request whose `Origin` is an extension scheme must carry the shared secret in `X-Kestrel-Key`, even on loopback. The scheme alone is not trusted. |
 | Shared secret | Unauthenticated non-loopback requests | Required of every non-loopback request, compared in constant time. With no secret generated, such a request gets `401`. Loopback, `/health` and `/auth` are exempt. |
 
-The cross-origin guard matters because the app can start real outbound scrapes, and a stray page triggering them would break hard rule 7. The shared secret is a single credential, not a login, and it is not sufficient to expose Kestrel to an untrusted network. Settings can rotate it, which revokes the old one at once. uvicorn runs with `access_log=False` so the secret stays out of logs, and with `proxy_headers=False` so a forwarded-for header cannot change how a peer address is classified (`kestrel/web/serve.py`).
+The cross-origin guard matters because the app can start real outbound scrapes, and a stray page triggering them would break hard rule 7.
+
+The shared secret is a single credential, not a login, and it is not sufficient to expose Kestrel to an untrusted network. Settings can rotate it, which revokes the old one at once. uvicorn runs with `access_log=False` so the secret stays out of logs, and with `proxy_headers=False` so a forwarded-for header cannot change how a peer address is classified (`kestrel/web/serve.py`).
+
+A request that carries the shared key (a key holder) can browse and work, but restore, Clear everything, every download of your data, and changing keys, models, routing, the LAN switch or MCP are refused unless the request comes from this computer. Through a published tunnel, a request that names your public hostname always needs the key, even though the tunnel connects from loopback.
 
 The optional MCP server is off by default (`mcp.enabled: false`, port 9110). See [MCP server](MCP-Server).
 

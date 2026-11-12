@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Prompts and context budgets
 
@@ -31,12 +31,12 @@ repair_max_tokens: 600
 
 `load_prompt()` returns a `PromptSpec` with the id, version, tier, temperature, `max_tokens`, system and user text, the Pydantic model for the reply, and two optional hints. `reasoning` is a hint for hosted reasoning models (`resume_assess`, `resume_outline`, `resume_role`, `variant_suggest`, `interview_questions`, `title_suggest` and `org_summary` set it). `repair_max_tokens` is the output budget for the repair call after a looping reply. `{GLOBAL_RULES}` in the system text is replaced with `_global_rules.md`, which tells the model to return one JSON object, never invent a field, and express doubt through the confidence fields.
 
-The registry is `SCHEMA_BY_VERSION` in `kestrel/llm/schemas.py`. It maps 36 version strings to Pydantic models, and `PromptSpec.model_cls` comes from it. A prompt file with no entry there has no schema and cannot run.
+The registry is `SCHEMA_BY_VERSION` in `kestrel/llm/schemas.py`. It maps 40 version strings to Pydantic models, and `PromptSpec.model_cls` comes from it. A prompt file with no entry there has no schema and cannot run.
 
 | ID | Version | Tier | `max_tokens` |
 |---|---|---|---|
 | P1, P1C | `triage/v2`, `triage_consulting/v2` | tier1 | 300, 350 |
-| P2, P2C | `evaluate/v2`, `evaluate_consulting/v2` | tier2 | 4000 |
+| P2, P2C | `evaluate/v3`, `evaluate_consulting/v3` | tier2 | 4000 |
 | P3 | `doc_select/v1` | docsel | 1500 |
 | P4, P4C | `cover/v3`, `engagement_outline/v3` | tier3 | 1200, 2500 |
 | P5, P6, P11 | `research/v1`, `contacts/v1`, `negotiate/v1` | tier3 | 2000, 2000, 2500 |
@@ -139,6 +139,14 @@ Ollama's OpenAI-compatible endpoint cannot set `num_ctx` per request, and the mo
 The `trigger` tier shares the `kestrel-tier1` model. The same four numbers appear in `models.yml` under `num_ctx`, and `load_catalog()` refuses any hardware profile that sets a value below the shipped floor.
 
 The Tier 3 escalation to a hosted frontier model is separate. It reuses the Tier 2 evaluation prompt against the `frontier` tier and sizes the description to the hosted model's own window through `jd_budget()` in `kestrel/pipeline/_shared.py`: the window, minus 6,000 tokens of prompt overhead and the output budget, less a 15% margin for tokenizer mismatch, clamped to the Hosted mode ceiling.
+
+### The corrections block
+
+`evaluate/v3` and `evaluate_consulting/v3` add one placeholder, `{OPERATOR_CORRECTIONS}`, to the user template between the full profile and the few-shot examples. The system prompts and schemas are the v2 ones. The block is empty unless the operator has corrections that bear on this role ([Learning loop internals](Learning-Loop-Internals#operator-corrections)), and with it empty the rendered prompt is the v2 prompt byte for byte, so adding the version moves no score. When present it is one block that states the operator's own facts, one quoted line per requirement. Each value is collapsed to a single line, double quotes become single quotes and braces become parentheses, so a note can never close the quotes, start a new line or name a template placeholder. At most 20 lines go in, newest first, with each requirement text and note cut to 200 characters, and the block stays within its own token allowance, dropping the oldest lines first. `tests/test_prompt_budgets.py` covers the block at its maximum size.
+
+### A prompt that cannot fit
+
+A local Tier 2 prompt is measured after it is rendered. If it is over what the tier's window holds (the preflight requirement, less the reply budget, the template overhead and a 3 percent margin kept free for the gap between `cl100k_base` and the local model's own tokenizer), the description is cut further, by what it actually holds rather than by its cap, and measured again. If the prompt is still over after the description is cut as far as it goes, because the profile, narrative and notes leave no room, it is not sent. `handle_t2` in `kestrel/pipeline/tier2.py` records a refusal row in quarantine with the reason, attempts 0 because nothing was sent, and the role shows under Needs attention as "Too long for your local model". A role that already had a score keeps it. Retry scores the role once the profile is shorter or the model's window is larger. Ollama would otherwise cut an over-long prompt without an error and the score would be quietly wrong. Hosted tiers are sized by `jd_budget()` and do not take this path.
 
 ### Description slices
 

@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Outbound calls
 
@@ -17,7 +17,7 @@ The inventory file is [`docs/OUTBOUND-CALLS.md`](https://github.com/distantsoil/
 | Build time only | The installer build's downloads (the bundled embedding model, packaging tools, a code-signing timestamp). Never from an installed app. |
 | Host index | One line per web address found in the code, with its kind. This is the part the test reads. |
 
-Requests that Kestrel's own client makes are rate-limited per host and carry its User-Agent, except where a source sets its own (SEC EDGAR, and USAJobs with the person's email). The client checks `robots.txt` only where an adapter or reader asks for it (`check_robots=True`). Some calls skip the check by design: JobSpy's requests to Indeed and Glassdoor, the public job-board APIs, the keyed APIs of Adzuna, RemoteRocketship and SAM.gov, SEC EDGAR, RSS and Atom feeds the person adds, and the `grnh.se` short-link request (one request, redirects off, at most 20 a run). The reasons are in [Security and privacy model](Security-and-Privacy-Model#the-user-agent-and-robotstxt) and [Adding a job board adapter](Adding-a-Job-Board-Adapter#the-shared-http-client).
+Requests that Kestrel's own client makes are rate-limited per host and carry its User-Agent, except where a source sets its own (SEC EDGAR, and USAJobs with the person's email). The client checks `robots.txt` only where an adapter or reader asks for it (`check_robots=True`). Some calls skip the check by design: JobSpy's requests to Indeed and Glassdoor, the public job-board APIs, the keyed APIs of Adzuna, RemoteRocketship and SAM.gov, Remotive's one documented API (held to 4 fetches a day) and the official Hacker News API (only `.json` addresses), SEC EDGAR, RSS and Atom feeds the person adds, and the `grnh.se` short-link request (one request, redirects off, at most 20 a run). The reasons are in [Security and privacy model](Security-and-Privacy-Model#the-user-agent-and-robotstxt) and [Adding a job board adapter](Adding-a-Job-Board-Adapter#the-shared-http-client).
 
 ## The host index
 

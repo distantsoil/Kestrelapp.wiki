@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # REST API
 
@@ -8,7 +8,7 @@ No endpoint submits an application, sends an email or message, or posts anywhere
 
 ## What the server exposes
 
-The server has 26 JSON endpoints (`/health` and 25 under `/api`), documented below. Every other route returns HTML for the app's own pages and HTMX fragments and is not a stable API.
+The server has 27 JSON endpoints (`/health` and 26 under `/api`), documented below. Every other route returns HTML for the app's own pages and HTMX fragments and is not a stable API.
 
 The JSON endpoints live in three files: `kestrel/web/routes_api.py`, `kestrel/web/routes_control.py` and `kestrel/web/routes_learning.py`. The HTML routes are in `kestrel/web/routes_pages.py` and `kestrel/web/pages/*.py`.
 
@@ -155,6 +155,22 @@ curl -X POST http://127.0.0.1:8765/api/opportunities/1/override \
   -H "Content-Type: application/json" \
   -d '{"mode":"override","operator_verdict":"pass","reason":"Scope is below director level"}'
 ```
+
+## Applications
+
+### `GET /api/pursuits`
+
+A read-only list of your applications, so a script can update a tracker kept elsewhere (`kestrel/services/pursuit_api.py`). It changes nothing. Rows come in id order.
+
+| Parameter | Meaning |
+|---|---|
+| `track` | `employment` or `consulting`. |
+| `status` | An application status. |
+| `since` | An ISO date or time. Keeps applications whose last change is at or after it. |
+| `limit` | Rows per page, 100 by default and 500 at most. Not a whole number is 400. |
+| `cursor` | The `next_cursor` of the previous page. |
+
+The response is `{"rows": [...], "next_cursor": ...}`, with `next_cursor` null on the last page. Each row has `id` (the Kestrel ID, the same short opaque ID the applications export ends with, which says nothing about the role or company), `role`, `company`, `source`, `applied_at` (a date), `status` and `last_change`. The shared key rules apply as for the other `/api` routes, and Confidential mode hides your current employer in `company` and in the source name. A refused query returns 400 with `{"error": ...}` holding one of Kestrel's own sentences; the details go to the log, never to the response.
 
 ## Runs and control
 

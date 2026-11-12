@@ -2,7 +2,7 @@
 
 These pages are for people who want to build, extend or contribute to Kestrel. If you want to use the app, start at [kestrelapp.co/guides](https://kestrelapp.co/guides) and [kestrelapp.co/docs](https://kestrelapp.co/docs) instead.
 
-Each page says which version it was checked against. The code is the source of truth: if a page and the code disagree, trust the code and open an issue.
+This wiki describes Kestrel 0.7.6. Each page says which version it was checked against. The code is the source of truth: if a page and the code disagree, trust the code and open an issue.
 
 ## Pages
 
@@ -37,10 +37,10 @@ Each page says which version it was checked against. The code is the source of t
 |---|---|
 | [Prompts and context budgets](Prompts-and-Context-Budgets) | Prompt building, validation, repair and per-step context sizes |
 | [Document engine](Document-Engine) | Masters, slots, wordings, selection checks and the PDF render |
-| [Learning loop internals](Learning-Loop-Internals) | How corrections become calibration, examples and a reranker |
+| [Learning loop internals](Learning-Loop-Internals) | How ratings become calibration, examples and a reranker, and how corrections to a role's matches reach scoring |
 | [Analytics internals](Analytics-Internals) | What is computed, and how small samples are labeled |
-| [Task queue and concurrency](Task-Queue-and-Concurrency) | Tasks, leases, retries and resuming after a restart |
-| [Database schema](Database-Schema) | Tables, relationships and migrations |
+| [Task queue and concurrency](Task-Queue-and-Concurrency) | Tasks, leases, retries with backoff, holds and resuming after a restart |
+| [Database schema](Database-Schema) | Tables, relationships, indexes and migrations through 0034 |
 
 ### Shipping and safety
 
@@ -48,7 +48,7 @@ Each page says which version it was checked against. The code is the source of t
 |---|---|
 | [Packaging and releases](Packaging-and-Releases) | Installers per system and the release job |
 | [Preflight and diagnostics](Preflight-and-Diagnostics) | The startup checks and what a diagnostics file holds |
-| [Security and privacy model](Security-and-Privacy-Model) | What stays local, what can leave, and how secrets are kept |
+| [Security and privacy model](Security-and-Privacy-Model) | What stays local, what can leave, how a restore is imported, and how secrets are kept |
 | [Outbound calls](Outbound-Calls) | Every address Kestrel contacts, and the test that keeps that list true |
 | [Benchmarking](Benchmarking) | The gold set and the bench command |
 

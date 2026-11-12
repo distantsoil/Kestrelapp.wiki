@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Benchmarking
 
@@ -56,7 +56,7 @@ Switching is `POST /bench/apply` (a local model becomes that step's override; an
 
 The check scores models against the person's own rated roles once they press **Use my ratings as the answer key** (`POST /bench/answer-key`, `build_answer_key`, the in-app form of `kestrel goldset regen`). A track with fewer than five ratings keeps the shipped examples. Otherwise the check uses the shipped examples, and the page says so ("not your ratings"). See [The gold set](#the-gold-set).
 
-Inside **Advanced**, "Earlier comparison from your stored answers" is a third and different measurement (`_comparison_rows` in `bench.py`): exact-verdict agreement between stored evaluations and the person's labels, grouped by tier, model, prompt version and track. It is the same kind of figure the Models page shows (`model_summary()` in `kestrel/analytics/models_history.py`). It says which model has agreed with the person on roles it actually scored; the harness says which model agrees with the answer key now. A group with fewer than five pairs is labeled "too few, under 5".
+Inside **Advanced**, "Earlier comparison from your stored answers" is a third and different measurement (`_comparison_rows` in `bench.py`): exact-verdict agreement between stored evaluations and the person's labels, grouped by tier, model, prompt version and track. It is the same kind of figure the Models page shows (`model_summary()` in `kestrel/analytics/models_history.py`). It says which model has agreed with the person on roles it actually scored; the harness says which model agrees with the answer key now. A group with fewer than five pairs is labeled "too few, under 5". Each count is of roles, not copies: a role posted on several boards counts once.
 
 ## Running the harness from the command line
 

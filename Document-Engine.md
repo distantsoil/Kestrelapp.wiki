@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Document engine
 
@@ -131,6 +131,13 @@ How a layout looks is separate, in `kestrel/docs/styles.py`:
 Confidential mode swaps the marked current employer for its "show it as" text in bullets, titles, context lines, summary, skills, header free text and optional sections, at render time only. Stored text is never changed. The web path and the CLI both OR `settings.confidential_mode` into `redact_orgs`.
 
 Cover letters and engagement outlines (`kestrel/docs/letters.py`) are the one place generated prose is allowed. They are drafts the operator copies out or downloads as a PDF. Kestrel does not send them. A cover letter is written in the first person (`cover/v3`) and opens "Dear Hiring Team,". The closing, "Sincerely," and the operator's name are added by code, so the name never goes to an online model. Anything in a draft that the notes do not support is marked for the operator to check. Each draft is a `letter_draft` task, so one in progress survives a restart (see [Task queue and concurrency](Task-Queue-and-Concurrency)). An online draft needs the ticked confirmation first (see [Security and privacy model](Security-and-Privacy-Model)).
+
+Since 0.7.6 a letter is stored in its own `letter` table (migration 0028), not in a render's `config`. The `doc_render` row keeps the PDF, and the letter row keeps the text, the claims, the marks, the prompt version and the word count (`kestrel/docs/letter_store.py`). Letters saved by 0.7.5 are moved over when you update.
+
+- **Sources.** A letter can draw on up to three of the operator's proof points and resume lines together (`MAX_LINES`), and on up to two stories (`MAX_STORIES`) that the operator wrote or edited in the story bank. Only the one or two most relevant stories are chosen, and only one action line and the result of each go to the model. A story Kestrel proposed but the operator has not saved is never used. A claim's source is shown as the text that was sent when the letter was drafted, with a note when that line or story has since changed or been deleted. Two sources sharing one key are refused before anything is sent.
+- **Length.** The target is 250 to 350 words for a cover letter (`WORD_RANGE`) and at most four paragraphs. A draft over that is asked once to shorten, which is the one extra request the ask-first panel already names. One that is still too long is kept and marked "Over length". The editor warns above 350 words and refuses to save above 600 (`MAX_SAVE_WORDS`).
+- **Marks.** `verify_claims` and `unverified_details` mark what the sources do not support: a number or length of time that does not match the operator's own text exactly, a company the operator never named, and promises such as starting immediately or relocating. The employer's own name is not marked unless the letter says the operator worked there.
+- **Draft again.** A new draft is saved as `proposed` beside the current letter, which stays in Documents and on the application. The operator chooses Keep new draft, or Keep previous draft, which discards the proposal. Keeping the new one makes it current and the old current one the `previous` letter. Undo then asks first, since it deletes the newer draft and any edits to it, and brings the previous letter back exactly as it was stored. At most one `proposed` and one `previous` letter exist per role and kind, and every move between states is a conditional update, so two requests at once cannot both act.
 
 ## Testing
 

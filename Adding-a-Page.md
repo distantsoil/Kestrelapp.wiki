@@ -1,8 +1,8 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Adding a page
 
-A page in Kestrel is a route, a Jinja template and, when it needs behavior beyond htmx, a script. Since 0.7.0 every page script runs on a page lifecycle, because a click on the sidebar no longer loads a new document. The window, the sidebar and the scene art stay, and only the content is swapped (in-place navigation). A page therefore has to start cleanly, stop cleanly, and start again without doubling anything. This page is the contract: the template blocks, `KUI.page`, what may run at the top of a script, how navigation and history treat a page, and the leak test every page copies. The code comments call this work D-UI-210. Related pages: [Architecture overview](Architecture-Overview#the-web-ui-runtime), [Testing](Testing), [Contributing](Contributing), [Benchmarking](Benchmarking) (the Model check page is a small worked example).
+A page in Kestrel is a route, a Jinja template and, when it needs behavior beyond htmx, a script. Since 0.7.0 every page script runs on a page lifecycle, because a click on the sidebar no longer loads a new document. The window, the sidebar and the scene art stay, and only the content is swapped (in-place navigation). A page therefore has to start cleanly, stop cleanly, and start again without doubling anything. This page is the contract: the template blocks, `KUI.page`, what may run at the top of a script, how navigation and history treat a page, and the leak test every page copies. Related pages: [Architecture overview](Architecture-Overview#the-web-ui-runtime), [Testing](Testing), [Contributing](Contributing), [Benchmarking](Benchmarking) (the Model check page is a small worked example).
 
 The runtime is `kestrel/web/static/js/kestrel-ui.js`. Read its two comment-headed sections, "page lifecycle" and "in-place navigation", before changing either.
 

@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Architecture overview
 
@@ -6,7 +6,7 @@ How Kestrel is put together and how one job posting moves through it. For setup,
 
 Kestrel is a single-user desktop application. One Python process holds a FastAPI web app, a background worker, a scheduler and a SQLite database. The window is a web view pointed at that app.
 
-The specs in the repository are the authority when code and prose disagree (`CLAUDE.md`). The ones this page draws on are [SPEC.md](https://github.com/distantsoil/Kestrelapp/blob/main/SPEC.md), [SPEC-MODULES.md](https://github.com/distantsoil/Kestrelapp/blob/main/SPEC-MODULES.md), [SPEC-INTERFACES.md](https://github.com/distantsoil/Kestrelapp/blob/main/SPEC-INTERFACES.md) and [PROMPTS.md](https://github.com/distantsoil/Kestrelapp/blob/main/PROMPTS.md). Code comments cite decision IDs such as `D-CI-1`. The public repository has no `DECISIONS.md`; `CLAUDE.md` says build history and decision records are kept privately by the maintainer.
+The specs in the repository are the authority when code and prose disagree (`CLAUDE.md`). The ones this page draws on are [SPEC.md](https://github.com/distantsoil/Kestrelapp/blob/main/SPEC.md), [SPEC-MODULES.md](https://github.com/distantsoil/Kestrelapp/blob/main/SPEC-MODULES.md), [SPEC-INTERFACES.md](https://github.com/distantsoil/Kestrelapp/blob/main/SPEC-INTERFACES.md) and [PROMPTS.md](https://github.com/distantsoil/Kestrelapp/blob/main/PROMPTS.md). Build history and decision records are kept privately by the maintainer.
 
 ## The process at a glance
 
@@ -65,10 +65,10 @@ All paths are under `kestrel/` in the repository.
 
 ### 1. Ingestion
 
-A source is a row in the `source` table with a `kind` (`SOURCE_KINDS` in `db/enums.py`). Employment sources have adapters registered in `ingest/adapters/__init__.py`, twenty kinds in all:
+A source is a row in the `source` table with a `kind` (`SOURCE_KINDS` in `db/enums.py`). Employment sources have adapters registered in `ingest/adapters/__init__.py`, twenty-six kinds in all:
 
-- Company boards: `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters`, `rippling`, `adp`, `paylocity`, `workable`, `recruitee`, `teamtailor`, `personio` and `breezy`, plus `careers_page`, a generic reader for the schema.org `JobPosting` data any careers page publishes. Paycom has no adapter: its robots.txt disallows the job list.
-- Search boards: `jobspy` (Indeed and Glassdoor unless it names other boards), `usajobs` and `adzuna` (each needs the person's own free key, saved in the data folder's `.env`), and `himalayas` and `weworkremotely` (no key).
+- Company boards: `greenhouse`, `lever`, `ashby`, `workday`, `smartrecruiters`, `rippling`, `adp`, `paylocity`, `workable`, `recruitee`, `teamtailor`, `personio`, `breezy` and `jobvite`, plus `careers_page`, a generic reader for the schema.org `JobPosting` data any careers page publishes. Paycom has no adapter: its robots.txt disallows the job list.
+- Search boards: `jobspy` (Indeed and Glassdoor unless it names other boards), `usajobs` and `adzuna` (each needs the person's own free key, saved in the data folder's `.env`), and `himalayas`, `weworkremotely`, `arbeitnow`, `jobicy`, `remotive`, `fourdayweek` and `hn_hiring` (no key).
 - `remoterocketship` is optional, needs the user's own paid key (`REMOTEROCKETSHIP_API_KEY` in `.env`), is off by default, and is discovery only: its adapter has `discovery_only = True` and returns just each posting's employer link, which `run_source` hands to `ingest/employer_links.py` instead of storing (see item 7 below).
 
 Consulting signal sources are `sec_edgar`, `sam_gov`, `pe_portfolio` and `rss` (`SIGNAL_SOURCE_KINDS` in `ingest/signal_sources/__init__.py`). The `page`, `manual` and `import` kinds are accepted without an automated fetch (`ingest/catalog.py`). A single posting can also be handed over with `manual_ingest` in `ingest/manual.py`, which `POST /api/opportunities/ingest` and the MCP `ingest_opportunity` tool both call.
@@ -78,7 +78,7 @@ An adapter implements the `SourceAdapter` protocol in `ingest/base.py`: a pure `
 `run_source` in `ingest/runner.py` does the rest for one source:
 
 1. It writes a `scrape_run` row and calls the adapter. A `partial_error` on the result, or an `AdapterError`, becomes the run's error text.
-2. Before anything is stored it drops two kinds of role (D-SRC-13). A posting whose named country is outside `geo_rules.remote_country_allowlist` in the profile is dropped (`_outside_area` in `ingest/runner.py`, parsing in `ingest/location.py` against the vendored `resources/iso3166.csv`). A posting whose title `smart_filter.keep` rejects (`ingest/smart_filter.py`: a level below the person's floor, or no field word shared with their target titles or learned from their pursuits) is dropped too. The run's `counts` record `dropped_outside_area` and `dropped_unrelated_title`, and no row or task is created. An unknown or missing place and an ambiguous title pass (hard rule 4). Searches and every company board go through it; manual paste does not.
+2. Before anything is stored it drops two kinds of role. A posting whose named country is outside `geo_rules.remote_country_allowlist` in the profile is dropped (`_outside_area` in `ingest/runner.py`, parsing in `ingest/location.py` against the vendored `resources/iso3166.csv`). A posting whose title `smart_filter.keep` rejects (`ingest/smart_filter.py`: a level below the person's floor, or no field word shared with their target titles or learned from their pursuits) is dropped too. The run's `counts` record `dropped_outside_area` and `dropped_unrelated_title`, and no row or task is created. An unknown or missing place and an ambiguous title pass (hard rule 4). Searches and every company board go through it; manual paste does not.
 3. Each remaining `RawPosting` goes to `normalize_and_store` (`ingest/normalize.py`).
 4. Normalization resolves the organization, parses location and compensation, computes the content hash, assigns a dedup group, computes a ghost score and writes a `comp_observation`.
 5. It commits per posting, in the same transaction as an `embed` task for that opportunity, so a crash keeps what was already stored.
@@ -219,7 +219,7 @@ The static files are:
 - Scripts: `htmx.min.js` and `alpine.min.js`, the scene art in `js/scenes/`, the UI runtime `js/kestrel-ui.js` (theme, toasts, flyouts, slide-overs, modals, the page lifecycle and in-place navigation), `js/palette.js` (the command palette), and one script per page (`today.js`, `pipeline.js`, `bench.js` and so on).
 - Fonts (Manrope under `fonts/`), icons, `manifest.webmanifest` and `splash.html`, the loading page the desktop window opens on.
 
-One executable serves two jobs. `desktop/__main__.py` opens the window when started with no arguments and runs the `kestrel` CLI when given any. `run_desktop` in `desktop/shell.py` then does the following, in order. The window comes first (D-UI-89), so a person never waits on a blank screen:
+One executable serves two jobs. `desktop/__main__.py` opens the window when started with no arguments and runs the `kestrel` CLI when given any. `run_desktop` in `desktop/shell.py` then does the following, in order. The window comes first, so a person never waits on a blank screen:
 
 1. Make the data folders, configure logging, then take the single-instance lock: a `Local\Kestrel` mutex on Windows (a data folder other than the default gets `Local\Kestrel-<8 hex>` from a hash of its real path, so two folders never share a lock), an exclusive lock on `kestrel.lock` in the data folder on macOS and Linux. A second launch posts to `/api/focus` on the running instance and exits. A relaunch while the previous copy is still closing shows "Finishing closing the last session" and opens by itself once that copy has exited.
 2. Open the frameless window at its final size on the loading page (`static/splash.html`, driven by `_Splash` through `window.KSplash`; the window controls live in `desktop/frame.py`). The size and place come from `window.json` in the data folder, which also holds the theme, and fall back to a centered default when the saved place no longer fits a display.

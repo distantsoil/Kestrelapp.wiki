@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Learning loop internals
 
@@ -31,11 +31,31 @@ Three tables hold the operator's judgments, written from places where the operat
 - `label`: written by the Calibrate queue through `record_label()` in `kestrel/learning/capture.py`, via `POST /api/learning/label`.
 - `selection_override`: written when a document slot changes after model selection (`record_selection_override()`). The reranker and calibration do not read it.
 
+A fourth store, `requirement_correction`, holds corrections to what Kestrel concluded about one requirement of a posting. It is not a `label`. See [Operator corrections](#operator-corrections).
+
 The UI speaks in fit words (strong fit, good fit, maybe, not a fit). `verdict_for_fit()` in `kestrel/web/fit.py` maps each word back to a stored verdict and a training score so the loop still receives a pair: strong fit is `apply` at 4.75, good fit `apply` at 4.0, maybe `consider` at 3.0, not a fit `pass` at 1.5. On the consulting track `apply` is stored as `pursue`.
 
 `labeled_examples()` merges `label` rows and `verdict_override` rows that carry an operator score into one list per track. When one opportunity has several judgments, the most recent wins across both tables, so a later correction supersedes an earlier label. Each example carries the Tier 2 dimension scores the operator judged, taken from the override's evaluation, the label's stored dimensions, or the latest Tier 2 evaluation as a fallback. The list is oldest first so callers can take the most recent N.
 
-Outcomes (`record_outcome()`) are a fourth signal, used only for analytics and the score-discrimination check below, not for training.
+Outcomes (`record_outcome()`) are another signal, used only for analytics and the score-discrimination check below, not for training.
+
+### Quick round answers
+
+The quick round (`kestrel/learning/quick.py`) is a stream of yes or no cards that Today offers after a finished run. An answer is one `label` row with `source` set to `quick`: Top pick is 5, Yes is 4, Not for me is 2, and the verdict comes from the score the same way a Detailed rating derives it. Not sure writes nothing, so the role stays in the queue. Undo deletes the label through `ledger.delete_label`. A round is 10 roles (`ROUND_SIZE`), the strip does not show with fewer than 5 candidates, and the queue order is `rank_uncertain()` unchanged, served through `uncertain_cache`. The round never reads or shows Kestrel's own score, and no model is called.
+
+The offer state is a few `setting` rows, never browser storage: the on/off switch, the cadence (every 3 runs by default, every run, or weekly) and, per track, the finished-run count at which the strip may show again. Not now snoozes for 3 runs (`SNOOZE_RUNS`); Stop asking sets the switch off. Quick answers count toward the 15, 30 and 200 steps like any other label. Bulk decisions on a selection in Pipeline do not: only decisions made one role at a time feed calibration, examples and the reranker. The routes are in `kestrel/web/routes_quick.py`.
+
+## Operator corrections
+
+A correction (`kestrel/learning/corrections.py`) is the operator's answer to one requirement a posting asks for: overstated, not true of me, they mean something else, all of it, some of it (each of the last two can rest on a story), none of it, or a confirmed fair gap. `save_correction`, `change_correction` and `remove_correction` write the rows and return an `Undo` that puts back exactly what was there. A correction is never a `label` or `verdict_override`. It does not count toward the 15, 30 and 200 steps, does not appear in Calibrate history, and never changes a Tier 0 or Tier 1 keep or kill. The stored evaluation is never rewritten; `apply_corrections` lays the corrected states over the rows the role page builds, so the match wheel and counts use them.
+
+Scope decides where a correction applies. A statement about the person (`person` scope) applies to every role on the track that asks the same thing, matched on `requirement_hash`, the normalized form of the requirement text. A "they mean something else" note is `posting` scope and stays on that role. A story-backed answer stops applying when its story is deleted.
+
+Matching decides what scoring sees. `for_scoring` and `for_role` in the same module pick the corrections for a role: its own `posting` rows, and the `person` rows for requirements this posting asks for. A role with a stored read matches by hash against that read's requirements. A role's first score has no read yet, so a `person` correction is matched by whole words of its requirement text in the description, and a requirement under three normalized characters never matches by text. A `person` correction about something the posting does not ask for is never sent, because an unrelated "does not have X" line on every posting could lower verdicts. `kestrel/learning/correction_lines.py` turns the picked rows into the lines of the `OPERATOR_CORRECTIONS` block ([Prompts and context budgets](Prompts-and-Context-Budgets)).
+
+Corrections also decide when a score reads as older. `kestrel/learning/score_age.py` marks a score "Scored with older scoring instructions" only when the block its role would send has changed since: a correction added or changed after the score, or one the score was given (`evaluation.correction_ids`) removed, changed or without its story. With no corrections the new prompt version sends the same request as the old one, so no score is marked older.
+
+When a role is scored on an online model, the confirmation covers the correction lines the dialog listed. `lines_digest` of the lines is stored with the confirmation, and a task whose current lines differ is deferred with the `corrections` hold reason until the operator confirms again ([Task queue and concurrency](Task-Queue-and-Concurrency)).
 
 ## Calibration
 
@@ -118,7 +138,8 @@ The model is promoted only if all four criteria hold on the held-out set. A crit
 
 - the row's embedding model differs from the current one (quiet, expected after switching embedding engines until the next retrain);
 - the sklearn version differs, because pickles are version-locked (a warning notification is raised);
-- an artifact file is missing or unreadable (also a notification).
+- an artifact file is missing or unreadable (also a notification);
+- a file's signature does not verify. Every saved model file and its fitted-features file is signed with HMAC-SHA256 under a per-install key (`kestrel/learning/signing.py`, stored in `ml_model.artifact_signature` and `pca_artifact_signature`) and the loader verifies the signature before it unpickles anything. The key lives under the data folder, is created on first use and is never part of a backup, so a restored or copied file does not verify. A model saved before signing, or one changed on disk, is refused with a notice and scoring uses the AI model step. A refused model queues one retrain on its own; if that attempt fails the checks, the next waits for 50 more ratings as usual.
 
 ### Tier 1 fast path
 

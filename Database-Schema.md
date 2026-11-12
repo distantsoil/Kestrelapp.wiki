@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # Database schema
 
@@ -61,7 +61,7 @@ Copying `kestrel.db` while the app runs can pair a stale main file with a WAL th
 
 ## The tables
 
-There are 45 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.py` lists 39 of them in `EXPECTED_TABLES`. It omits `frontier_transmission` (added by migration 0005) and the five that came with the later features: `interview_question_set` (0021), `title_suggestion` (0022), and `org_summary`, `contact_import` and `connection_position` (all 0023).
+There are 47 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.py` lists 40 of them in `EXPECTED_TABLES`. It omits `frontier_transmission` (added by migration 0005) and the six that came with the later features: `interview_question_set` (0021), `title_suggestion` (0022), `org_summary`, `contact_import` and `connection_position` (all 0023), and `letter` (0028).
 
 | Group | Tables |
 |---|---|
@@ -70,11 +70,11 @@ There are 45 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.
 | Scoring | `evaluation`, `quarantine`, `frontier_transmission` |
 | Tracking | `pursuit`, `status_event`, `notification`, `saved_view` |
 | Infrastructure | `task`, `run`, `setting` |
-| Documents | `doc_master`, `doc_layout`, `doc_section`, `doc_slot`, `doc_variant`, `doc_render` |
+| Documents | `doc_master`, `doc_layout`, `doc_section`, `doc_slot`, `doc_variant`, `doc_render`, `letter` |
 | Research and contacts | `org_research`, `org_summary`, `contact`, `contact_import`, `connection_position`, `outreach_draft`, `connection`, `interaction` |
 | Interview | `story`, `story_usage`, `prep_pack`, `interview_question_set`, `mock_session` |
 | Offers | `offer`, `engagement_offer` |
-| Learning | `label`, `outcome`, `calibration`, `ml_model`, `verdict_override`, `selection_override` |
+| Learning | `label`, `outcome`, `calibration`, `ml_model`, `verdict_override`, `selection_override`, `requirement_correction` |
 
 **`opportunity`** is the center of the schema. One row per posting or trigger, with a `track` (`employment` or `consulting`), the normalized fields (location, compensation, remote type), `description_md`, the `content_hash` and `dedup_group_id` used by deduplication, a `ghost_score`, and the pipeline `stage` (`new`, `t0_pass`, `t0_reject`, `t1_pass`, `t1_reject`, `t2_done`, `t3_done`, `error`, `quarantined`). `stage` tracks tier progress. Hiding a role sets `archived_at` and `archive_reason` and leaves `stage` alone, so the two stay independent. `liveness` records whether the posting is still open. Two columns from migration 0020 back it: `liveness_strikes` counts consecutive reads that looked expired, and a posting closes on the second one, not the first, so one transient 404 cannot close a role the operator is pursuing. `closed_reason` then says why (`http_404`, `http_410`, `page_text`; `ats_missing` is reserved, see `CLOSED_REASONS` in `kestrel/db/enums.py`).
 
@@ -93,6 +93,16 @@ There are 45 tables plus Alembic's own `alembic_version`. `tests/test_db_schema.
 **`org_summary`** is the sourced company summary, one row per organization (a unique `org_id`). **`contact_import`** records each LinkedIn connections import, and **`connection_position`** keeps a contact's position history across imports. Neither table has an email column. Migration 0023 adopted contacts from the older importer and erased any email address they held.
 
 **`interview_question_set`** holds the likely interview questions generated when a role is marked Applied. The active set for a pursuit is the one whose `superseded_at` is null, and a partial unique index keeps it to one. **`title_suggestion`** holds job titles the model proposes for the target titles; its title is unique case-insensitively across every status, so a dismissed title is never suggested again.
+
+**`letter`** holds cover letters and engagement outlines (migration 0028): the body, claims, flags, prompt version and word count, with the PDF render attached by `render_id`. At most one letter per role and kind is current, held by a partial unique index.
+
+**`requirement_correction`** (migration 0032) holds the operator's corrections to one thing a posting asks for. Its `scope` is `person` (one row per track and `requirement_hash`, applying to every role on the track that asks the same thing) or `posting` (one row per role and requirement). Two partial unique indexes enforce that. It stores Kestrel's state and the operator's state for the requirement, the reason, an optional note, and the story it rested on. `story_id` is `ON DELETE SET NULL`, and `story_deleted_at` records that the story went, so an answer that rested on it stops applying. A correction is not a `label`: it never counts toward the learning thresholds. Migration 0034 re-derived every `requirement_hash` so the identity form keeps letters and digits of any script plus `+` and `#`, which keeps "C++", "C#" and "C" apart. The downgrade gives the old form back wherever it can and never merges or deletes rows.
+
+**`evaluation.correction_ids`** (migration 0033) is a nullable JSON list of the correction ids a Tier 2 or Tier 3 read was given. A score reads as older when one of them was removed or changed since, or when a correction added since bears on the role. Rows from before the migration have null and keep the "added or changed since" rule only.
+
+**`ml_model`** carries `artifact_signature` and `pca_artifact_signature` (migration 0031), the signatures stored for a saved reranker file and its PCA file. The loader verifies them before it unpickles, and a row with none is refused and retrained. See [Security and privacy model](Security-and-Privacy-Model).
+
+**`task`** carries `retry_at` (0029) and `opportunity_id` (0030), and **`opportunity.lane_local_only`** (0030) records on the role itself that it came through the background lane, so retention of old task rows cannot lose the fact. See [Task queue and concurrency](Task-Queue-and-Concurrency).
 
 **`frontier_transmission`** is the audit trail for Tier 3 escalation, one row per payload actually sent to a hosted model. See [Security and privacy model](Security-and-Privacy-Model).
 
@@ -135,13 +145,16 @@ The model file defines the indexes with `index=True` or an explicit `Index`. The
 | `ix_task_updated`, `ix_evaluation_created`, `ix_quarantine_created`, `ix_scrape_run_started` | various | The live run summary reads recent rows by time on a 5 second poll (migration 0016). |
 | `ux_frontier_transmission_payload` | `frontier_transmission` | One transmission per confirmed payload; the database settles a double confirm (migration 0017). |
 | `ux_interview_question_set_active` | `interview_question_set` | Partial unique index on `pursuit_id` where `superseded_at IS NULL`: one active question set per pursuit (migration 0021). |
+| `ix_task_retry_at`, `ix_task_opportunity_id` | `task` | Claim queries skip a task still backing off, and the per-role lookups (is this role being scored, did it fail) use a real column instead of a JSON expression (migrations 0029, 0030). |
+| `ix_opportunity_scrape_run_id`, `ix_quarantine_opportunity_id` | `opportunity`, `quarantine` | Deleting a run and looking up a role's failures no longer scan the table (migration 0030). |
+| `ux_requirement_correction_person`, `ux_requirement_correction_posting` | `requirement_correction` | Partial unique indexes: one person-scope row per track and requirement, one posting-scope row per role and requirement (migration 0032). |
 | `ux_title_suggestion_title` | `title_suggestion` | Unique on `lower(title)`, so a title is suggested once, whatever happened to it (migration 0022). |
 
 Two of these, `ux_task_live_scoring` and `ux_frontier_transmission_payload`, are the database acting as the referee for a race between two writers. Application-level "have I done this already?" checks cannot close that window, and a unique index can. `ux_interview_question_set_active` and `ux_title_suggestion_title` are uniqueness rules in the same style: one active question set per pursuit, and one row per title.
 
 ## Migrations
 
-The schema is managed by Alembic. The revisions are in `kestrel/db/migrations/versions/` and are numbered `0001` through `0024`, each pointing at the previous one. `0001_initial_schema.py` creates the whole starting schema (its header says Alembic generated it). The later ones are small and additive: a column, an index, or a table. Some also repair existing rows first. `0014` cancels duplicate live tasks before it creates the unique index, because the `CREATE` would fail on existing duplicates.
+The schema is managed by Alembic. The revisions are in `kestrel/db/migrations/versions/` and are numbered `0001` through `0034`, each pointing at the previous one. `0001_initial_schema.py` creates the whole starting schema (its header says Alembic generated it). The later ones are small and additive: a column, an index, or a table. Some also repair existing rows first. `0014` cancels duplicate live tasks before it creates the unique index, because the `CREATE` would fail on existing duplicates.
 
 ### How they run
 

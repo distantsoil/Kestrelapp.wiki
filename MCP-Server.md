@@ -1,4 +1,4 @@
-Checked against v0.7.0 on October 30, 2026.
+Checked against v0.7.6 on November 13, 2026.
 
 # MCP server
 
@@ -11,6 +11,8 @@ Kestrel never submits an application or sends a message for you, and no MCP tool
 The server is off by default (`mcp.enabled: false` and `mcp.port: 9110` in `kestrel/resources/config/settings.yml`). There are two ways to run it.
 
 Inside the app. The Settings page has an MCP on/off switch (`GET` and `POST /settings/mcp`, `kestrel/web/pages/settings.py`). The switch writes the `mcp.enabled` setting row and starts or stops the server at once in a running app, with no restart. The app also starts it at launch when `mcp.enabled` is on (`kestrel/web/app.py`, `_start_mcp_if_enabled`). The desktop app and `kestrel serve` (with the worker) can host it. A process that cannot host it, such as a UI-only process, saves the setting and says "Restart Kestrel to apply." If the port is taken, the switch refuses with `Port N is in use by another program. Change mcp.port in settings, or close the program using it.` (`kestrel/mcp/runtime.py`, `start`).
+
+MCP is optional, so a server that cannot start never stops Kestrel from starting. If the server fails at launch (`_start_mcp_if_enabled` catches any exception), `note_start_failure` in `kestrel/mcp/runtime.py` logs the real error with context and keeps a plain sentence, Kestrel turns the `mcp.enabled` switch off, and Settings says "MCP was turned off because it could not start: ... Turn it on again to retry." The technical text sits under Show details. The installed app ships the package metadata `fastmcp` reads at import (`copy_metadata` in `packaging/kestrel.spec`), which is what failed in 0.7.4. Roles that came from Remotive are left out of the read tools, as its terms ask.
 
 On its own. `kestrel mcp` starts only the MCP server in the foreground and stops on Ctrl+C. `--port` overrides `mcp.port`.
 
